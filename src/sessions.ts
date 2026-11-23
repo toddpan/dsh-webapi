@@ -27,22 +27,132 @@ function snapshotLiveEvents(liveSession: any, fallback: any[]): any[] {
   return fallback
 }
 
-/** 读取会话完整持久事件日志（sessionController.inspect 优先，live session 兜底）。 */
-async function loadSessionEvents(ctx: Context, sessionId: string): Promise<any[]> {
-  const sessionController = ctx.get('sessionController') as any
-  let events: any[] = []
-  if (sessionController && typeof sessionController.inspect === 'function') {
+/** 一次会话读取的结果：持久事件日志 + 头信息 + 投影值（不同 DSH 宿主版本能力不同）。 */
+interface SessionSnapshot {
+  events: any[]
+  header?: any
+  values?: Record<string, any>
+  source: 'sessionQuery' | 'sessionController.events' | 'sessionController.inspect' | 'live' | 'none'
+}
+
+/** 完整快照走历史分页接口时的消息上限（page 以消息数为分页单位）。 */
+const SESSION_SNAPSHOT_MAX_MESSAGES = 1000
+
+/**
+ * 读取会话快照（持久事件 + header + 投影值）。
+ *
+ * DSH 0.2.2-rc.1 移除了 `sessionController.inspect`（commit 0c23ad233d
+ * "refactor(session-controller): remove unused inspection facade"）。本插件原先只走
+ * inspect，失败后退回活会话内存事件；而会话在 turn/end 后已从活会话释放，于是
+ * `GET /sessions/:id/history` 对所有已结束会话恒返回空历史（task-145 根因：ask
+ * 答复后的续跑正文取不到，界面写成「远端续跑已结束，未返回内容」）。
+ *
+ * 按宿主能力依次回退：
+ *  1. `sessionQuery.observeSession` —— 当前宿主（>=0.2.2-rc.1）的 cold-safe 完整观测，
+ *     返回 header/events/projections，语义等价于原 inspect；
+ *  2. `sessionController.events` / `page` —— 仍公开的 cold-safe 历史分页；
+ *  3. `sessionController.inspect` —— 旧宿主；
+ *  4. 活会话内存事件 —— 最后兜底（仅覆盖仍在内存中的会话）。
+ */
+async function readSessionSnapshot(
+  ctx: Context,
+  sessionId: string,
+  projectionMode: 'all' | 'none' = 'none',
+  maxMessages: number = SESSION_SNAPSHOT_MAX_MESSAGES,
+): Promise<SessionSnapshot> {
+  const signal = new AbortController().signal
+  const sessionQuery = ctx.get('sessionQuery') as any
+  if (sessionQuery && typeof sessionQuery.observeSession === 'function') {
+    let observation: any
     try {
-      const inspected = await sessionController.inspect(sessionId, new AbortController().signal)
-      events = inspected?.events || []
-    } catch { /* fallthrough to live session */ }
+      observation = await sessionQuery.observeSession(sessionId, { signal, projectionMode })
+      return {
+        events: Array.isArray(observation?.events) ? [...observation.events] : [],
+        header: observation?.header,
+        values: observation?.projections?.values,
+        source: 'sessionQuery',
+      }
+    } catch {
+      /* 宿主未挂载 session-query / 会话尚不可观测 → 继续回退 */
+    } finally {
+      try { observation?.[Symbol.dispose]?.() } catch { /* 释放观测租约失败不影响已取到的快照 */ }
+    }
   }
-  if (events.length === 0) {
-    const sessionsService = ctx.get('sessions') as any
-    const liveSession = sessionsService?.get ? sessionsService.get(sessionId) : undefined
-    if (liveSession) events = snapshotLiveEvents(liveSession, events)
+  const sessionController = ctx.get('sessionController') as any
+  if (sessionController) {
+    for (const method of ['events', 'page'] as const) {
+      if (typeof sessionController[method] !== 'function') continue
+      try {
+        const page = await sessionController[method](
+          { address: { kind: 'session', sessionId }, maxMessages },
+          signal,
+        )
+        const records = Array.isArray(page?.records) ? page.records : []
+        return {
+          events: records.map((record: any) => record?.event ?? record).filter(Boolean),
+          source: 'sessionController.events',
+        }
+      } catch { /* 该宿主无此入口或读取失败 → 继续回退 */ }
+    }
+    if (typeof sessionController.inspect === 'function') {
+      try {
+        const inspected = await sessionController.inspect(sessionId, signal)
+        return {
+          events: inspected?.events || [],
+          header: inspected?.meta,
+          values: inspected?.projections?.values,
+          source: 'sessionController.inspect',
+        }
+      } catch { /* fallthrough */ }
+    }
   }
-  return events
+  const sessionsService = ctx.get('sessions') as any
+  const liveSession = sessionsService?.get ? sessionsService.get(sessionId) : undefined
+  if (liveSession) {
+    return { events: snapshotLiveEvents(liveSession, []), header: liveSession.header, source: 'live' }
+  }
+  return { events: [], source: 'none' }
+}
+
+/** 读取会话完整持久事件日志（供统计 / 任务清单 / 技能目录等使用）。 */
+async function loadSessionEvents(ctx: Context, sessionId: string): Promise<any[]> {
+  const snapshot = await readSessionSnapshot(ctx, sessionId)
+  if (snapshot.events.length > 0) return snapshot.events
+  // 会话刚创建、尚未落盘时宿主可能只有内存事件：补一次活会话快照。
+  const sessionsService = ctx.get('sessions') as any
+  const liveSession = sessionsService?.get ? sessionsService.get(sessionId) : undefined
+  return liveSession ? snapshotLiveEvents(liveSession, snapshot.events) : snapshot.events
+}
+
+/**
+ * 读取一页会话历史事件：优先走宿主 cold-safe 分页（按消息数），
+ * 旧宿主没有分页入口时退回完整快照由调用方本地切片。
+ */
+async function readSessionHistoryEvents(
+  ctx: Context,
+  sessionId: string,
+  maxMessages: number,
+  beforeSeq?: number,
+): Promise<{ events: any[]; pageHasMore?: boolean }> {
+  const signal = new AbortController().signal
+  const sessionController = ctx.get('sessionController') as any
+  for (const method of ['events', 'page'] as const) {
+    if (!sessionController || typeof sessionController[method] !== 'function') continue
+    try {
+      const request: Record<string, any> = { address: { kind: 'session', sessionId }, maxMessages }
+      if (beforeSeq !== undefined) request.beforeSeq = beforeSeq
+      const page = await sessionController[method](request, signal)
+      const records = Array.isArray(page?.records) ? page.records : []
+      return {
+        events: records.map((record: any) => record?.event ?? record).filter(Boolean),
+        pageHasMore: Boolean(page?.hasMore),
+      }
+    } catch { /* 该宿主无此入口或读取失败 → 完整快照回退 */ }
+  }
+  const snapshot = await readSessionSnapshot(ctx, sessionId)
+  let events = snapshot.events
+  if (beforeSeq !== undefined) events = events.filter((ev: any) => typeof ev?.seq !== 'number' || ev.seq < beforeSeq)
+  return { events }
 }
 
 function finiteNonNegative(v: any): v is number {
@@ -466,23 +576,22 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
       const workspaceRegistry = ctx.get('workspaceRegistry') as any
       const sessionId = params.id
 
+      // 会话详情需要 title 投影：优先 cold-safe 完整快照（sessionQuery 观测）。
+      const snapshot = await readSessionSnapshot(ctx, sessionId, 'all')
       let meta: any = null
-      let events: any[] = []
-      if (sessionController && typeof sessionController.inspect === 'function') {
-        try {
-          const inspected = await sessionController.inspect(sessionId, new AbortController().signal)
-          meta = inspected.meta
-          events = inspected.events
-        } catch {
-          // fallback to live session
-        }
+      if (snapshot.header) {
+        meta = { ...snapshot.header }
+        if (snapshot.values?.title) meta.title = snapshot.values.title
       }
+      let events: any[] = snapshot.events
 
+      // 快照不可用/为空时退回活会话内存数据（会话刚创建尚未落盘等窗口）。
       const sessionsService = ctx.get('sessions') as any
-      const liveSession = sessionsService?.get ? sessionsService.get(sessionId) : undefined
+      const liveSession = (!meta || events.length === 0) && sessionsService?.get ? sessionsService.get(sessionId) : undefined
       if (liveSession) {
-        meta = liveSession.header ?? meta
-        events = snapshotLiveEvents(liveSession, events)
+        if (!meta) meta = liveSession.header ?? null
+        if (meta && !meta.title) meta.title = ctx.get('sessionTitle')?.get?.(liveSession)?.title
+        if (events.length === 0) events = snapshotLiveEvents(liveSession, [])
       }
 
       if (!meta) {
@@ -513,11 +622,13 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
         reasoningEffort: selection.reasoningEffort,
       } : undefined
 
+      // 宿主 header 不含 updatedAt：用末条事件的落盘时间回退（旧 inspect meta 的等价语义）。
+      const lastEventAt = events.reduce((max: number, ev: any) => (finiteNonNegative(ev?.time) && ev.time > max ? ev.time : max), 0)
       const item: SessionItem = {
         id: String(meta.id),
         title: meta.title || 'Untitled Session',
         createdAt: meta.createdAt,
-        updatedAt: meta.updatedAt,
+        updatedAt: finiteNonNegative(meta.updatedAt) ? meta.updatedAt : (lastEventAt || meta.createdAt),
         workspaceId,
         status: isRunning ? 'running' : 'idle',
         model: currentModel,
@@ -757,30 +868,15 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
   // 6. 获取会话历史记录 (分页)
   router.get('/sessions/:id/history', async (_req: IncomingMessage, res: ServerResponse, params: Record<string, string>, query: Record<string, string>) => {
     try {
-      const sessionController = ctx.get('sessionController') as any
       const sessionId = params.id
 
-      const maxMessages = query.maxMessages ? parseInt(query.maxMessages, 10) : 50
-      const beforeSeq = query.beforeSeq !== undefined ? parseInt(query.beforeSeq, 10) : undefined
+      const parsedMax = query.maxMessages ? parseInt(query.maxMessages, 10) : 50
+      const maxMessages = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 50
+      const parsedBefore = query.beforeSeq !== undefined ? parseInt(query.beforeSeq, 10) : undefined
+      const beforeSeq = Number.isFinite(parsedBefore) ? parsedBefore : undefined
 
-      // 读取 events
-      let events: any[] = []
-      if (sessionController && typeof sessionController.inspect === 'function') {
-        try {
-          const inspected = await sessionController.inspect(sessionId, new AbortController().signal)
-          events = inspected?.events || []
-        } catch {}
-      }
-      if (events.length === 0) {
-        const sessionsService = ctx.get('sessions') as any
-        const liveSession = sessionsService?.get ? sessionsService.get(sessionId) : undefined
-        if (liveSession) events = snapshotLiveEvents(liveSession, events)
-      }
-
-      // 如果指定了 beforeSeq，过滤在 beforeSeq 之前
-      if (beforeSeq !== undefined) {
-        events = events.filter((e: any) => e.seq < beforeSeq)
-      }
+      // cold-safe 分页读取（DSH >=0.2.2-rc.1 无 inspect，必须走 events/page）
+      const { events, pageHasMore } = await readSessionHistoryEvents(ctx, sessionId, maxMessages, beforeSeq)
 
       // 解析提取对话消息
       const allMessages: SessionHistoryMessage[] = []
@@ -826,7 +922,8 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
       }
 
       const sliced = allMessages.slice(-maxMessages)
-      const hasMore = allMessages.length > maxMessages
+      // 分页入口的 hasMore 是宿主按完整日志判定的；完整快照回退时本地按页大小判断。
+      const hasMore = pageHasMore !== undefined ? pageHasMore : allMessages.length > maxMessages
 
       sendJson(res, 200, {
         ok: true,
@@ -907,15 +1004,9 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
     try {
       const sessionId = params.id
 
-      // 会话 cwd：inspect meta 优先，live session header 兜底
-      let cwd: string | undefined
-      const sessionController = ctx.get('sessionController') as any
-      if (sessionController && typeof sessionController.inspect === 'function') {
-        try {
-          const inspected = await sessionController.inspect(sessionId, new AbortController().signal)
-          cwd = inspected?.meta?.cwd
-        } catch { /* fallthrough */ }
-      }
+      // 会话 cwd：cold-safe 快照 header 优先，live session header 兜底
+      const snapshot = await readSessionSnapshot(ctx, sessionId)
+      let cwd: string | undefined = snapshot.header?.cwd
       if (!cwd) {
         const sessionsService = ctx.get('sessions') as any
         const liveSession = sessionsService?.get ? sessionsService.get(sessionId) : undefined
