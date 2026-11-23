@@ -6,6 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { sendJson } from './router.js'
+import { compareSessionsByActivityDesc } from './session-order.js'
 import { discoverSkills, resolveSkillRoot } from './skill-utils.js'
 import { currentAgentModel } from './session-model.js'
 import type { WebServiceConfig } from './types.js'
@@ -424,6 +425,10 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
           rawList = []
         }
       }
+
+      // 防御性排序：上游列表多数版本已是最新在前，但排序契约不应依赖上游实现。
+      // 最近活动降序（updatedAt > lastActivityAt > createdAt），排序键兼容 epoch 毫秒与 ISO 字符串。
+      rawList = rawList.slice().sort(compareSessionsByActivityDesc)
 
       // 构建工作区映射
       const sessionWorkspaceMap = new Map<string, string>()

@@ -5,6 +5,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sendJson } from './router.js'
+import { compareSessionsByActivityDesc } from './session-order.js'
 import type { WorkspaceCreateInput, WorkspaceItem, WorkspaceUpdateInput } from './types.js'
 
 export function registerWorkspaceRoutes(ctx: Context, router: any): void {
@@ -187,7 +188,11 @@ export function registerWorkspaceRoutes(ctx: Context, router: any): void {
       }
 
       const sessionIds = new Set([...ws.sessionIds].map(String))
-      const matched = summaries.filter((s: any) => sessionIds.has(String(s.id)))
+      // 会话摘要主键是 sessionId（不同核心版本也可能给 id），两者取其一。
+      // 过滤后按最近活动降序，保证新建/刚活跃的会话排在工作区列表最前。
+      const matched = summaries
+        .filter((s: any) => sessionIds.has(String(s.sessionId || s.id)))
+        .sort(compareSessionsByActivityDesc)
 
       sendJson(res, 200, {
         ok: true,
@@ -195,7 +200,7 @@ export function registerWorkspaceRoutes(ctx: Context, router: any): void {
           workspaceId: String(ws.id),
           workspaceTitle: ws.title,
           sessions: matched.map((s: any) => ({
-            id: String(s.id),
+            id: String(s.sessionId || s.id),
             title: s.title,
             createdAt: s.createdAt,
             updatedAt: s.updatedAt,
