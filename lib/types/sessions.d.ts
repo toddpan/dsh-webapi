@@ -2,6 +2,7 @@
  * dsh-web-service - Session Management API Handlers
  */
 import type { Context } from '@deepseek-ai/cordis';
+import type { SessionSystemPromptStore } from './session-system-prompt.js';
 import type { WebServiceConfig } from './types.js';
 export interface SessionStatsResult {
     turns: number;
@@ -64,7 +65,25 @@ export interface SessionTodosResult {
  * 时间戳缺失的事件只跳过自身时间贡献，不影响其他字段。
  */
 export declare function foldSessionTodos(events: any[], now?: number): SessionTodosResult;
-export declare function registerSessionRoutes(ctx: Context, router: any, config: WebServiceConfig): void;
+/**
+ * 解析建会话/更新接口的会话级 systemPrompt 输入：
+ * - `systemPrompt` 与 `appendSystemPrompt` 是等价别名；
+ * - 两个字段同时提供且规范化后值不同 → 拒绝（避免静默取其一）；
+ * - 都未提供 → { provided: false }（不改动）。
+ * 注意：建会话时 `''` 与未提供都表示「不设置追加段」。
+ */
+export declare function resolveSessionSystemPromptInput(body: {
+    systemPrompt?: unknown;
+    appendSystemPrompt?: unknown;
+}, maxChars: number): {
+    provided: boolean;
+    text: string;
+} | {
+    error: string;
+    code: string;
+    length?: number;
+};
+export declare function registerSessionRoutes(ctx: Context, router: any, config: WebServiceConfig, promptStore?: SessionSystemPromptStore): void;
 type PermFail = {
     error: string;
     status: number;

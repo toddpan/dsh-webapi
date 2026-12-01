@@ -42,6 +42,7 @@ import {
 import { pluginVersion } from './version.js'
 import { checkForUpdate } from './updates.js'
 import { collectMachineIdentity, collectLanIpv4 } from './netinfo.js'
+import { SessionSystemPromptStore, registerSessionSystemPrompt } from './session-system-prompt.js'
 import type { WebServiceConfig } from './types.js'
 
 
@@ -63,6 +64,8 @@ export const Config: z<Config> = z.object({
   adminRemoteAccess: z.boolean().default(false).description('是否允许非回环地址访问 API Key 管理接口（默认 false，仅本机可管理密钥）'),
   nodeAllowRoot: z.boolean().default(false)
     .description('是否允许 WorkBuddy 节点安全节点在 root 下运行（默认 false）。仅适合 DSH 宿主本身以 root 运行的单用户机器；uid 隔离防线会失效，路径范围防线保留'),
+  maxSystemPromptLength: z.natural().default(65536)
+    .description('会话级 systemPrompt（appendSystemPrompt）单条长度上限（字符数，默认 65536）'),
 })
 
 export async function apply(ctx: Context, config: Config): Promise<void> {
@@ -76,6 +79,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // ensureReady()，新启动窗口内 verifyDataToken 因 initDone=false fail-closed，
   // 合法 Key 也会被拒（实测：重启后首批探测/任务全部 401，直到某次管理调用才恢复）。
   void keyStore.ensureReady()
+
+  // 0.0.1 会话级原生 systemPrompt 存储 + 全局动态 section 注册（能力探测式，
+  // 旧宿主没有 systemPrompt registry 时降级为 supported:false，不阻断插件装载）。
+  // 必须在 registerSessionRoutes 之前完成注册，建会话接口才能报告 applied 状态。
+  const promptStore = new SessionSystemPromptStore({ dshHome: config.dshHome, maxChars: config.maxSystemPromptLength })
+  await promptStore.ensureReady()
+  const promptRegistration = registerSessionSystemPrompt(ctx, promptStore)
 
   // 0.1 独立 API 服务状态（必须在任何路由注册前声明：/system/status 随时可能被访问）
   const settingsStore = new ServiceSettingsStore({ dshHome: config.dshHome })
@@ -120,6 +130,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         apiKeyCount: keyStore.countActive(),
         keysStoreDegraded: keyStore.degraded,
         uptime: process.uptime(),
+        capabilities: {
+          /** 会话级原生 systemPrompt（POST /sessions systemPrompt + PUT/GET /sessions/:id/system-prompt） */
+          sessionSystemPrompt: promptStore.isSupported,
+        },
       },
     })
   })
@@ -143,7 +157,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   // 2. 注册各子业务模块路由
   registerWorkspaceRoutes(ctx, router)
-  registerSessionRoutes(ctx, router, config)
+  registerSessionRoutes(ctx, router, config, promptStore)
   registerModelRoutes(ctx, router)
   registerModelConfigRoutes(ctx, router, config, keyStore)
   // Native settings CAS: observed-namespace preview/apply/rollback; fails closed on older hosts.

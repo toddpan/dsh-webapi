@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0 — 2026-11-30
+
+Session-level native systemPrompt (appendSystemPrompt) — the Phase 2 protocol base for WorkBuddy layered prompt injection.
+
+- `POST /sessions` accepts `systemPrompt` (`appendSystemPrompt` alias; both provided with different values → 400): the prompt is appended to the preset system prompt natively in the LLM system message — it never enters user message history, survives `/compact` and process restarts, and improves instruction hierarchy and prompt-cache hits. The response reports `data.systemPromptApplied` plus `data.systemPrompt = {supported, applied, hasSystemPrompt, systemPromptLength, reason?}` so callers can degrade on older nodes (the desired text is still persisted there and applies automatically after a node upgrade).
+- `PUT /sessions/{id}/system-prompt` updates or clears (empty string) the appended prompt at runtime; the next model step picks it up without recreating the session. `GET /sessions/{id}/system-prompt` reads back the full text; `GET /sessions/{id}` exposes metadata only (`supported`, `hasSystemPrompt`, `systemPromptLength`, `updatedAt`) so detail polling never carries the large text. `GET /system/status` advertises `capabilities.sessionSystemPrompt`.
+- Implementation: one global dynamic section (`web-service:session-system-prompt`, ordered after `deployment:persona-suffix`) in the host `SystemPrompt` registry whose text provider reads the session's stored prompt by `assemble().agent.id` at every model step (`interpolate: false`, so `{{...}}` in user text stays literal). Sessions without a prompt render nothing — behavior is unchanged for existing clients. Storage is a plugin-owned JSON file (`~/.dsh/dsh-web-service/session-system-prompts.json`, atomic tmp+rename, write queue, corrupt-file quarantine); `DELETE /sessions/{id}` purges the entry.
+- Length limit: `maxSystemPromptLength` config (default 65536 chars) with trimmed, CRLF-normalized input; oversized input → 400 `SYSTEM_PROMPT_TOO_LONG`.
+
+Validation: new `scripts/test-session-system-prompt.mjs` (22 tests) covers normalization, store persistence/corruption, all REST paths (including backward compatibility and 501 on nodes without the feature), and — against the real `@deepseek-ai/dsh-system-prompt` registry — that POST-applied prompts appear only in the owning session's assembly, survive literal braces, update/clear on the next assembly, and stay absent from diagnostics assemblies. Existing session-model, node-runtime, ONENAT-tunnel and node-onboarding suites remain green.
+
 ## 0.8.1 — 2026-11-20
 
 Validate WorkBuddy workspace roots before persisting them.

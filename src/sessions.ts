@@ -9,6 +9,8 @@ import { sendJson } from './router.js'
 import { compareSessionsByActivityDesc } from './session-order.js'
 import { discoverSkills, resolveSkillRoot } from './skill-utils.js'
 import { currentAgentModel } from './session-model.js'
+import { normalizeSystemPromptInput } from './session-system-prompt.js'
+import type { SessionSystemPromptStore } from './session-system-prompt.js'
 import type { WebServiceConfig } from './types.js'
 import type { SessionCreateInput, SessionItem, SessionUpdateInput, SessionHistoryMessage } from './types.js'
 
@@ -503,7 +505,31 @@ function liveRunningState(ctx: Context, sessionId: string): boolean | undefined 
   return undefined
 }
 
-export function registerSessionRoutes(ctx: Context, router: any, config: WebServiceConfig): void {
+/**
+ * 解析建会话/更新接口的会话级 systemPrompt 输入：
+ * - `systemPrompt` 与 `appendSystemPrompt` 是等价别名；
+ * - 两个字段同时提供且规范化后值不同 → 拒绝（避免静默取其一）；
+ * - 都未提供 → { provided: false }（不改动）。
+ * 注意：建会话时 `''` 与未提供都表示「不设置追加段」。
+ */
+export function resolveSessionSystemPromptInput(
+  body: { systemPrompt?: unknown; appendSystemPrompt?: unknown },
+  maxChars: number,
+): { provided: boolean; text: string } | { error: string; code: string; length?: number } {
+  const hasPrimary = body.systemPrompt !== undefined
+  const hasAlias = body.appendSystemPrompt !== undefined
+  if (!hasPrimary && !hasAlias) return { provided: false, text: '' }
+  const primary = hasPrimary ? normalizeSystemPromptInput(body.systemPrompt, maxChars) : undefined
+  const alias = hasAlias ? normalizeSystemPromptInput(body.appendSystemPrompt, maxChars) : undefined
+  if (primary && !primary.ok) return { error: primary.error!, code: primary.code!, length: primary.length }
+  if (alias && !alias.ok) return { error: alias.error!, code: alias.code!, length: alias.length }
+  if (primary && alias && primary.text !== alias.text) {
+    return { error: 'systemPrompt and appendSystemPrompt must match when both are provided', code: 'SYSTEM_PROMPT_CONFLICT' }
+  }
+  return { provided: true, text: primary?.text ?? alias!.text }
+}
+
+export function registerSessionRoutes(ctx: Context, router: any, config: WebServiceConfig, promptStore?: SessionSystemPromptStore): void {
   // 1. 查询会话列表
   router.get('/sessions', async (_req: IncomingMessage, res: ServerResponse, _params: any, query: Record<string, string>) => {
     try {
@@ -636,12 +662,17 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
         teamMode: readSessionTeamMode(ctx, sessionId),
       }
 
+      // 会话级追加 systemPrompt 元数据（只回长度/标记，不回全文——详情接口避免超大响应；
+      // 全文走 GET /sessions/:id/system-prompt）
+      const systemPrompt = promptStore ? await promptStore.status(sessionId) : undefined
+
       sendJson(res, 200, {
         ok: true,
         data: {
           ...item,
           eventCount: events.length,
           cwd: meta.cwd,
+          systemPrompt,
         },
       })
     } catch (err: any) {
@@ -654,6 +685,17 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
     try {
       const sessionController = ctx.get('sessionController') as any
       const workspaceRegistry = ctx.get('workspaceRegistry') as any
+
+      // 会话级 systemPrompt：先校验再建会话，避免无效请求产生孤儿会话
+      let promptInput: { provided: boolean; text: string } = { provided: false, text: '' }
+      if (promptStore && (body.systemPrompt !== undefined || body.appendSystemPrompt !== undefined)) {
+        const parsed = resolveSessionSystemPromptInput(body, promptStore.maxLength)
+        if ('error' in parsed) {
+          sendJson(res, 400, { ok: false, error: parsed.error, code: parsed.code })
+          return
+        }
+        promptInput = parsed
+      }
 
       const sessionId = body.sessionId || `session-${randomUUID()}`
       let createdSessionId = sessionId
@@ -745,6 +787,29 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
         teamMode = { supported: r.supported, enabled: r.enabled }
       }
 
+      // 会话级原生 systemPrompt：落盘后由全局动态 section 在每次模型步按会话 id
+      // 读取注入（appendSystemPrompt 语义）。宿主不支持时文本仍保存为期望状态
+      // （节点升级后自动生效），但 applied=false 供调用方感知降级。
+      let systemPrompt: { supported: boolean; applied: boolean; hasSystemPrompt: boolean; systemPromptLength: number; reason?: string } | undefined
+      if (promptStore) {
+        if (promptInput.provided && promptInput.text) {
+          const saved = await promptStore.set(createdSessionId, promptInput.text)
+          systemPrompt = saved
+            ? {
+                supported: promptStore.isSupported,
+                applied: promptStore.isSupported,
+                hasSystemPrompt: true,
+                systemPromptLength: promptInput.text.length,
+                ...(!promptStore.isSupported ? { reason: 'host systemPrompt registry unavailable; prompt stored and will apply when the node supports it' } : {}),
+              }
+            : { supported: promptStore.isSupported, applied: false, hasSystemPrompt: false, systemPromptLength: 0, reason: 'persist system prompt failed' }
+        } else {
+          const status = await promptStore.status(createdSessionId)
+          systemPrompt = { supported: status.supported, applied: false, hasSystemPrompt: status.hasSystemPrompt, systemPromptLength: status.systemPromptLength }
+          if (!status.supported) systemPrompt.reason = 'host systemPrompt registry unavailable'
+        }
+      }
+
       sendJson(res, 201, {
         ok: true,
         data: {
@@ -753,6 +818,8 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
           title: body.title || 'Untitled Session',
           workspaceId: body.workspaceId,
           teamMode,
+          systemPrompt,
+          systemPromptApplied: systemPrompt?.applied === true,
         },
       })
     } catch (err: any) {
@@ -859,9 +926,65 @@ export function registerSessionRoutes(ctx: Context, router: any, config: WebServ
         await agent.dispose()
       }
 
+      // 清理会话级追加 systemPrompt（幂等、尽力而为；失败不影响删除语义）
+      if (promptStore) {
+        await promptStore.delete(sessionId).catch(() => undefined)
+      }
+
       sendJson(res, 200, { ok: true, data: { deleted: true, sessionId } })
     } catch (err: any) {
       sendJson(res, 500, { ok: false, error: err.message })
+    }
+  })
+
+  // 5.5 会话级原生 systemPrompt（appendSystemPrompt）：全文读回 + 动态更新/清空
+  // 注入语义见 src/session-system-prompt.ts；更新/清空后下一次模型步 assemble 即生效，
+  // 不需要重建会话，也不进入 user 消息历史。
+  router.get('/sessions/:id/system-prompt', async (_req: IncomingMessage, res: ServerResponse, params: Record<string, string>) => {
+    try {
+      if (!promptStore) {
+        sendJson(res, 501, { ok: false, error: 'session system-prompt is not available on this node', code: 'NOT_SUPPORTED' })
+        return
+      }
+      const readback = await promptStore.readback(params.id)
+      sendJson(res, 200, { ok: true, data: readback })
+    } catch (err: any) {
+      sendJson(res, 500, { ok: false, error: err?.message || String(err) })
+    }
+  })
+
+  router.put('/sessions/:id/system-prompt', async (_req: IncomingMessage, res: ServerResponse, params: Record<string, string>, _query: any, body: { systemPrompt?: unknown; appendSystemPrompt?: unknown }) => {
+    try {
+      if (!promptStore) {
+        sendJson(res, 501, { ok: false, error: 'session system-prompt is not available on this node', code: 'NOT_SUPPORTED' })
+        return
+      }
+      const parsed = resolveSessionSystemPromptInput(body ?? {}, promptStore.maxLength)
+      if ('error' in parsed) {
+        sendJson(res, 400, { ok: false, error: parsed.error, code: parsed.code })
+        return
+      }
+      // PUT 语义：systemPrompt 必填（'' = 清空追加段）；完全未提供则拒绝，避免误清空
+      if (!parsed.provided) {
+        sendJson(res, 400, { ok: false, error: 'systemPrompt is required (string; empty string clears the appended prompt)', code: 'SYSTEM_PROMPT_REQUIRED' })
+        return
+      }
+      const saved = await promptStore.set(params.id, parsed.text)
+      if (!saved) {
+        sendJson(res, 500, { ok: false, error: 'persist system prompt failed', code: 'PERSIST_FAILED' })
+        return
+      }
+      const status = await promptStore.status(params.id)
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          ...status,
+          applied: true,
+          cleared: !parsed.text,
+        },
+      })
+    } catch (err: any) {
+      sendJson(res, 500, { ok: false, error: err?.message || String(err) })
     }
   })
 

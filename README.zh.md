@@ -269,8 +269,8 @@ revision、仅管理员或回滚保证。条件操作失败/不支持时，不�
 | | `DELETE` | `/workspaces/:id` | 删除工作区绑定 |
 | | `GET` | `/workspaces/:id/sessions` | 查询工作区下的会话 |
 | **Sessions** | `GET` | `/sessions` | 查询会话列表 (支持搜索和工作区过滤) |
-| | `POST` | `/sessions` | 创建新会话 |
-| | `GET` | `/sessions/:id` | 查询单个会话详情与状态 |
+| | `POST` | `/sessions` | 创建新会话；可选 `systemPrompt`（`appendSystemPrompt` 等价别名）：会话级追加系统提示词，原生注入 LLM system prompt（追加在预设系统提示词之后，不进 user 消息历史），响应 `data.systemPromptApplied` / `data.systemPrompt` 报告原生生效状态，旧版节点 `supported=false` 供降级 |
+| | `GET` | `/sessions/:id` | 查询单个会话详情与状态；含 `systemPrompt: { supported, hasSystemPrompt, systemPromptLength, updatedAt? }` 元数据（不回全文） |
 | | `PUT` | `/sessions/:id` | 修改会话 (标题/模型) |
 | | `DELETE` | `/sessions/:id` | 删除/归档会话 |
 | | `GET` | `/sessions/:id/history` | 分页查询会话历史消息 |
@@ -280,6 +280,8 @@ revision、仅管理员或回滚保证。条件操作失败/不支持时，不�
 | | `GET` | `/sessions/:id/questions` | 查询会话当前挂起的 ask_user_question 问题批次（REST 集成的宿主侧答复桥，≥0.1.7；含 connection 层抢答绕过；≥0.3.7 起仅按 ALS 归属 REST 会话，GUI/浏览器来源的提问一律透传，修复 GUI 提问 UI 不显示的回归） |
 | | `POST` | `/sessions/:id/answers` | 提交挂起问题的答复（`answers: [{id, selected, custom?}]`），resolve 后工具以普通 tool/result 返回、会话继续 |
 | | `POST` | `/sessions/:id/cancel` | 中止会话轮次 |
+| | `GET` | `/sessions/:id/system-prompt` | 读回会话级追加系统提示词（含全文 `{ supported, hasSystemPrompt, systemPromptLength, updatedAt?, systemPrompt }`，未设置为 null） |
+| | `PUT` | `/sessions/:id/system-prompt` | 更新/清空会话级追加系统提示词：`{ systemPrompt }`（空串清空）；下一次模型步生效、无需重建会话，`/compact` 与进程重启后依然生效；不支持时 501 `NOT_SUPPORTED` |
 | | `POST` | `/sessions/:id/files` | 上传文件到会话工作区 (multipart 多文件 或 raw+?filename=)；同名自动 -1/-1 去重，AI 可用文件工具直接读取 |
 | | `GET` | `/sessions/:id/files` | 列出会话工作区目录（?path= 浏览相对子目录，目录优先排序） |
 | | `GET` | `/sessions/:id/files/download` | 下载工作区文件（?path= 相对路径；?inline=1 浏览器内联预览） |

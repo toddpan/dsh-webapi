@@ -203,12 +203,17 @@ function generateOpenApiSpec(prefix: string) {
                     reasoningEffort: { type: 'string', description: '推理强度（模型目录 reasoning.efforts 中的 id）' },
                     agentPreset: { type: 'string', description: '模式预设（GET /presets 中的 id，默认 cordis）' },
                     teamMode: { type: 'boolean', description: '智能体团队协作（DSH ≥0.2.2-rc.2）：建会话后对根会话追加 team/mode 事件；旧引擎返回 data.teamMode.supported=false 并忽略' },
+                    systemPrompt: { type: 'string', description: '会话级追加系统提示词（appendSystemPrompt 语义）：原生注入 LLM system prompt（追加在预设系统提示词之后），不进入 user 消息历史；空串视为不设置；appendSystemPrompt 为等价别名，两者同时提供且值不同返回 400' },
+                    appendSystemPrompt: { type: 'string', description: 'systemPrompt 的等价别名' },
                   },
                 },
               },
             },
           },
-          responses: { 201: { description: '会话创建成功' } },
+          responses: {
+            201: { description: '会话创建成功；data.systemPrompt = { supported, applied, hasSystemPrompt, systemPromptLength, reason? }，data.systemPromptApplied = 本次请求的提示词是否原生生效（旧版节点 supported=false 供调用方降级）' },
+            400: { description: 'systemPrompt 非法（非字符串 / 超长 / 两字段冲突）' },
+          },
         },
       },
       '/sessions/{id}': {
@@ -216,7 +221,7 @@ function generateOpenApiSpec(prefix: string) {
           summary: '查询单个会话',
           tags: ['Sessions'],
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-          responses: { 200: { description: '会话详情' } },
+          responses: { 200: { description: '会话详情；data.systemPrompt = { supported, hasSystemPrompt, systemPromptLength, updatedAt? }（只回元数据不回全文）' } },
         },
         put: {
           summary: '修改会话 (标题/模型)',
@@ -271,6 +276,38 @@ function generateOpenApiSpec(prefix: string) {
             },
           },
           responses: { 200: { description: '切换后的权限视图' }, 400: { description: '未知 preset' } },
+        },
+      },
+      '/sessions/{id}/system-prompt': {
+        get: {
+          summary: '读回会话级追加系统提示词（含全文）',
+          tags: ['Sessions'],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { 200: { description: '{ supported, hasSystemPrompt, systemPromptLength, updatedAt?, systemPrompt }（systemPrompt 为全文，未设置为 null）' }, 501: { description: '节点未启用会话级 systemPrompt' } },
+        },
+        put: {
+          summary: '更新/清空会话级追加系统提示词（下一次模型步生效，无需重建会话）',
+          tags: ['Sessions'],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['systemPrompt'],
+                  properties: {
+                    systemPrompt: { type: 'string', description: '新的追加段全文；空串表示清空；接受 appendSystemPrompt 等价别名' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: { description: '{ supported, applied, cleared, hasSystemPrompt, systemPromptLength, updatedAt? }' },
+            400: { description: 'systemPrompt 缺失 / 非字符串 / 超长 / 两字段冲突' },
+            501: { description: '节点未启用会话级 systemPrompt' },
+          },
         },
       },
       '/sessions/{id}/goal': {

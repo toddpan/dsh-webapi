@@ -44,6 +44,22 @@ export interface SessionItem {
         enabled?: boolean;
     };
 }
+/** 会话级追加 systemPrompt 状态（详情接口只回元数据，不回全文） */
+export interface SessionSystemPromptStatusView {
+    /** 宿主具备 SystemPrompt registry 且本插件 section 注册成功 */
+    supported: boolean;
+    /** 该会话是否设置了追加段 */
+    hasSystemPrompt: boolean;
+    /** 追加段字符数（未设置为 0） */
+    systemPromptLength: number;
+    /** 最近一次设置时间；未设置时缺省 */
+    updatedAt?: number;
+}
+/** GET /sessions/:id/system-prompt 的完整读回视图 */
+export interface SessionSystemPromptReadbackView extends SessionSystemPromptStatusView {
+    /** 当前追加段全文；未设置为 null */
+    systemPrompt: string | null;
+}
 export interface SessionCreateInput {
     workspaceId?: string;
     cwd?: string;
@@ -57,6 +73,14 @@ export interface SessionCreateInput {
     permission?: string;
     /** 智能体团队协作（DSH ≥0.2.2-rc.2 agentTeams）：建会话后对根会话追加 team/mode 事件；旧引擎忽略 */
     teamMode?: boolean;
+    /**
+     * 会话级追加 system prompt（原生注入 LLM system prompt，appendSystemPrompt 语义）：
+     * 追加在预设系统提示词之后，不进入 user 消息历史；空串视为未提供。
+     * `appendSystemPrompt` 为等价别名；两个字段同时提供且值不同时拒绝请求。
+     */
+    systemPrompt?: string;
+    /** systemPrompt 的等价别名（appendSystemPrompt 语义） */
+    appendSystemPrompt?: string;
 }
 export interface SessionUpdateInput {
     title?: string;
@@ -183,4 +207,6 @@ export interface WebServiceConfig {
     agentsHome?: string;
     /** 技能管理：内置技能目录（默认 $DSH_BUNDLED_SKILL_DIR） */
     bundledSkillDir?: string;
+    /** 会话级 systemPrompt 单条长度上限（字符数），默认 65536 */
+    maxSystemPromptLength?: number;
 }

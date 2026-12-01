@@ -296,8 +296,8 @@ Default prefix: `/api/v1`
 | | `DELETE` | `/workspaces/:id` | Remove a workspace binding |
 | | `GET` | `/workspaces/:id/sessions` | Sessions in a workspace |
 | **Sessions** | `GET` | `/sessions` | List sessions (search + workspace filter) |
-| | `POST` | `/sessions` | Create a session |
-| | `GET` | `/sessions/:id` | Session detail and state |
+| | `POST` | `/sessions` | Create a session; optional `systemPrompt` (`appendSystemPrompt` alias): session-scoped appended system prompt injected natively into the LLM system prompt (appended after the preset system prompt, never into user message history); the response reports `data.systemPromptApplied` / `data.systemPrompt` and degrades with `supported=false` on older nodes |
+| | `GET` | `/sessions/:id` | Session detail and state; includes `systemPrompt: { supported, hasSystemPrompt, systemPromptLength, updatedAt? }` metadata (full text is never echoed here) |
 | | `PUT` | `/sessions/:id` | Update a session (title / model) |
 | | `DELETE` | `/sessions/:id` | Delete or archive a session |
 | | `GET` | `/sessions/:id/history` | Paged message history |
@@ -307,6 +307,8 @@ Default prefix: `/api/v1`
 | | `GET` | `/sessions/:id/questions` | Pending `ask_user_question` batches (host-side answer bridge, ≥0.1.7; connection-layer race bypass + ALS-only session binding — browser/GUI-origin questions always pass through, ≥0.3.7) |
 | | `POST` | `/sessions/:id/answers` | Answer pending questions (`answers: [{id, selected, custom?}]`); the tool returns as an ordinary tool/result and the session continues |
 | | `POST` | `/sessions/:id/cancel` | Abort the current turn |
+| | `GET` | `/sessions/:id/system-prompt` | Read back the session's appended system prompt (full text: `{ supported, hasSystemPrompt, systemPromptLength, updatedAt?, systemPrompt }`, null when unset) |
+| | `PUT` | `/sessions/:id/system-prompt` | Update/clear the session's appended system prompt: `{ systemPrompt }` (empty string clears); takes effect on the next model step without recreating the session, survives `/compact` and process restarts; 501 `NOT_SUPPORTED` when unavailable |
 | | `POST` | `/sessions/:id/files` | Upload into the session workspace (multipart, or raw + `?filename=`); duplicate names get `-1` suffixes, and the agent can read them with its file tools |
 | | `GET` | `/sessions/:id/files` | List the session workspace (`?path=` browses a subdirectory, directories first) |
 | | `GET` | `/sessions/:id/files/download` | Download a workspace file (`?path=` relative; `?inline=1` for in-browser preview) |
