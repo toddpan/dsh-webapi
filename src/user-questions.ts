@@ -137,7 +137,9 @@ export function registerUserQuestionBridge(ctx: Context, router: HttpRouter): vo
       ok: true,
       data: {
         sessionId,
-        bridge: 'v0.3.7-als3',
+        bridge: 'v0.9.0-als4',
+        /** 诊断字段（issue#1 建议）：count>0 的批次均由本桥（REST 归属）持有；GUI 会话提问已被透传，绝不在此登记 */
+        source: 'rest-bridge',
         count: list.length,
         batches: list.map((b) => ({ batchId: b.batchId, at: b.at, questions: b.questions })),
       },

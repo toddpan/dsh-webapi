@@ -13,6 +13,8 @@
  *   A. GUI 会话提问（无 ALS，agent 属于已列出会话）→ 必须透传给浏览器转发器
  *   B. REST 会话提问（ALS 归属）→ 桥接接管，REST 答复端点 resolve
  *   C. 无 agent 且无 ALS 的请求 → 透传
+ *   D. GUI 会话提问（scoped 派发 + 携带 agent，官方 ask() 真实形状）→ 透传，且不污染其他会话的挂起批次
+ *   E. REST 会话提问（scoped 派发 + 携带 agent + ALS，官方 ask() 真实形状）→ 桥接抢占接管
  *
  * 用法：node scripts/test-user-questions-bridge.mjs
  */
@@ -131,6 +133,82 @@ function check(name, cond, detail = '') {
   ])
   check('C1 无归属请求透传给转发器', relayCalls.length === 1, `relayCalls=${relayCalls.length}`)
   check('C2 waterfall 及时返回', outcome !== 'PENDING', outcome)
+}
+
+// 真实派发形状：官方 @deepseek-ai/dsh-user-questions 在 agent 存在时用
+// ctx.waterfall(scopeTarget(agent, agent), 'user-questions/request', { ...request, agent }, noAnswerer)
+// —— scopeTarget 是带 cordis.filter 符号的 carrier（dsh-scope lib/index.js scopeTarget），
+// dispatch() 用 hook.global || !filter || filter.call(...) 决定准入（cordis lib/index.js EventsService.dispatch）。
+// 这里按同构方式构造 carrier，覆盖「scoped + 携带 agent」的真实路径（场景 A/B 用的是无 carrier 的裸派发）。
+const kFilter = Context.filter ?? Symbol.for('cordis.filter')
+const scopedCarrier = (agent) => ({
+  [kFilter]: (hookCtx) => {
+    // 与 scopeTarget 同语义：无 scope 标签的 hook ctx 一律准入（本测试的桥/转发器都注册在根 ctx）
+    return true
+  },
+})
+
+// ---- 场景 D：GUI 会话提问（scoped 派发 + 携带 agent），且另一 REST 会话挂有批次 → 必须透传且不污染 ----
+{
+  const { ctx, router, relayCalls, fakeAgent } = await setup()
+  // 先让桥为 REST 会话登记一个挂起批次（ALS 包裹的派发）
+  const restDispatch = askSessionStorage.run({ sessionId: REST_SESSION }, () =>
+    ctx.waterfall('user-questions/request', { questions: [{ id: 'qr', question: 'REST?' }] }, async () => {
+      throw new Error('NO_PROVIDER')
+    }))
+  await delay(50)
+  const before = makeRes()
+  await router.routes.get.get('/sessions/:id/questions')({}, before, { id: REST_SESSION })
+  check('D0 前置：REST 会话已有挂起批次', before.body.includes('"count":1'), before.body)
+
+  // GUI 会话的真实派发形状：scoped carrier + agent
+  const outcome = await Promise.race([
+    ctx.waterfall(scopedCarrier(fakeAgent), 'user-questions/request', {
+      questions: [{ id: 'qd', question: '继续吗?' }],
+      agent: fakeAgent,
+    }, async () => { throw new Error('NO_PROVIDER') })
+      .then((v) => 'resolved:' + JSON.stringify(v), (e) => 'rejected:' + e.message),
+    delay(400).then(() => 'PENDING'),
+  ])
+  check('D1 GUI 提问（scoped+agent）被转发给浏览器转发器', relayCalls.length === 1, `relayCalls=${relayCalls.length}`)
+  check('D2 答复来自浏览器而非桥接', typeof outcome === 'string' && outcome.includes('BROWSER'), outcome)
+  const guiRes = makeRes()
+  await router.routes.get.get('/sessions/:id/questions')({}, guiRes, { id: GUI_SESSION })
+  check('D3 GUI 会话未被登记挂起批次', guiRes.body.includes('"count":0'), guiRes.body)
+  const restRes = makeRes()
+  await router.routes.get.get('/sessions/:id/questions')({}, restRes, { id: REST_SESSION })
+  check('D4 REST 会话挂起批次不受 GUI 提问影响', restRes.body.includes('"count":1'), restRes.body)
+  // 清理：答复释放 REST 批次，避免悬挂 promise
+  await router.routes.post.get('/sessions/:id/answers')({}, makeRes(), { id: REST_SESSION }, {}, {
+    answers: [{ id: 'qr', selected: ['ok'] }],
+  })
+  await restDispatch.catch(() => {})
+}
+
+// ---- 场景 E：REST 会话提问（scoped 派发 + 携带 agent + ALS）→ 桥接抢占接管，转发器轮不到 ----
+{
+  const { ctx, router, relayCalls, fakeAgent } = await setup()
+  const dispatchPromise = askSessionStorage.run({ sessionId: REST_SESSION }, () =>
+    ctx.waterfall(scopedCarrier(fakeAgent), 'user-questions/request', {
+      questions: [{ id: 'qe', question: '选一个?' }],
+      agent: fakeAgent,
+    }, async () => { throw new Error('NO_PROVIDER') }))
+  await delay(50)
+  check('E1 桥接抢占：浏览器转发器未被咨询', relayCalls.length === 0, `relayCalls=${relayCalls.length}`)
+  const listRes = makeRes()
+  await router.routes.get.get('/sessions/:id/questions')({}, listRes, { id: REST_SESSION })
+  check('E2 桥接登记挂起批次（含 source 诊断字段）',
+    listRes.body.includes('"count":1') && listRes.body.includes('"source":"rest-bridge"'), listRes.body)
+  const answerRes = makeRes()
+  await router.routes.post.get('/sessions/:id/answers')({}, answerRes, { id: REST_SESSION }, {}, {
+    answers: [{ id: 'qe', selected: ['Y'] }],
+  })
+  check('E3 REST 答复端点受理 scoped 批次', answerRes.statusCode === 200, `status=${answerRes.statusCode} body=${answerRes.body}`)
+  const outcome = await Promise.race([
+    dispatchPromise.then((v) => 'resolved:' + JSON.stringify(v), (e) => 'rejected:' + e.message),
+    delay(400).then(() => 'PENDING'),
+  ])
+  check('E4 waterfall 以 REST 答复 resolve', typeof outcome === 'string' && outcome.includes('"Y"'), outcome)
 }
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`)
