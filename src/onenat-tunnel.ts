@@ -95,7 +95,7 @@ export interface OnenatTunnelOptions {
 
 /** Asset names match ONENAT's Makefile release-clients and GitHub Releases. */
 export function onenatReleaseAsset(platform = process.platform as string, arch = process.arch as string): string {
-  const os = ({ darwin: 'darwin', linux: 'linux', win32: 'windows' } as Record<string, string>)[platform]
+  const os = ({ darwin: 'darwin', linux: 'linux', win32: 'windows', android: 'android' } as Record<string, string>)[platform]
   const cpu = ({ x64: 'amd64', arm64: 'arm64', arm: 'arm' } as Record<string, string>)[arch]
   if (!os || !cpu || (cpu === 'arm' && os !== 'linux')) throw new Error('ONENAT 不支持当前平台：' + platform + '/' + arch)
   return 'onenat-client_' + os + '_' + cpu + (os === 'windows' ? '.exe' : '')

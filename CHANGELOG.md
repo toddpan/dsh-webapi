@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.1 — 2026-12-08
+
+Android (arm64) platform support for the ONENAT tunnel — the plugin no longer dies at load on Android, and the settings page renders.
+
+- Fix: `onenatReleaseAsset` now maps `process.platform === 'android'` to the `onenat-client_android_arm64` release asset. Previously the os map only knew `darwin/linux/win32`, so on Android Node (`process.platform === 'android'`) the unconditional `OnenatTunnel.load()` at plugin load threw `ONENAT 不支持当前平台：android/arm64` and cordis recorded a fatal load failure — the whole plugin (all routes, the `/api/v1/settings/api-keys` settings page and the Plugins-page inventory read) stayed dead until disabled. Reproduced on a DSH mobile APK (Android 15 arm64): after the fix the plugin loads cleanly, the settings page returns 200 and renders, and the client downloads/verifies from the `toddpan/onenat` release (`checksums.txt` carries the android entries; asset published in `r2026.11.16`).
+- Scope note: the WorkBuddy **node binding** ("安全节点") remains gated in `node-runtime` (`darwin/linux` only); binding a node from Android needs a separate adaptation and is intentionally out of this patch.
+
+Validation: `tsc` build clean; `scripts/test-onenat-tunnel.mjs` 13/13 green (asset-name mapping covered by the existing platform matrix cases); end-to-end on the Android 15 arm64 emulator — install via the Plugins UI, enable, settings page reachable, ONENAT client install from the GitHub release verified (已安装 r2026.11.16).
+
 ## 0.9.0 — 2026-11-30
 
 Session-level native systemPrompt (appendSystemPrompt) — the Phase 2 protocol base for WorkBuddy layered prompt injection.
