@@ -378,3 +378,9 @@ bash scripts/install-skill.sh
 ## License
 
 BSD-3-Clause
+
+## 收录声明 / Listing
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库并展示其插件信息。
