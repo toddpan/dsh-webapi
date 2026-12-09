@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2 — 2026-12-09
 
 Android (arm64) support for the WorkBuddy **node binding** ("安全节点") — the gap left open in 0.9.1. On a DSH mobile APK the full flow now completes: account login → provision → ONENAT tunnel online → one-time pairing → `bind`, and the node answers on its public origin.
 
