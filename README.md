@@ -1,5 +1,7 @@
 # dsh-webapi (dsh-web-service)
 
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/toddpan/dsh-webapi)
+
 **English** | [中文](README.zh.md)
 
 A DSH plugin that exposes DeepSeek Harness over HTTP: the workspaces, sessions, models, settings,
@@ -413,5 +415,7 @@ bash scripts/install-skill.sh
 BSD-3-Clause
 
 ## Listing
+
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/toddpan/dsh-webapi)
 
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.

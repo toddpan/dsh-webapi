@@ -1,5 +1,7 @@
 # dsh-webapi (dsh-web-service)
 
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/toddpan/dsh-webapi)
+
 [English](README.md) | **中文**
 
 > 第一次用？先看图文版 [使用教程](docs/TUTORIAL.zh.md)。
@@ -380,6 +382,8 @@ bash scripts/install-skill.sh
 BSD-3-Clause
 
 ## 收录声明 / Listing
+
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/toddpan/dsh-webapi)
 
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
