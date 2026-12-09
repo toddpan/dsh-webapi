@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { syncBuiltinESMExports } from 'node:module'
 import { PassThrough } from 'node:stream'
 import { mkdtemp, readFile, stat, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { OnenatTunnel, onenatReleaseAsset, installOnenatClient, compareVersionTags } from '../lib/onenat-tunnel.js'
+import { androidExternalEnv } from '../vendor/security-node/android-env.mjs'
 
 const bytes = Buffer.from('verified ONENAT fixture binary')
 const asset = 'onenat-client_linux_amd64'
 const digest = createHash('sha256').update(bytes).digest('hex')
 const managed = { config: 'server_addr: "nat.example:4443"\nauthtoken: "ngk-installation-secret"\ninspect_addr: disabled\ntunnels: {}\n', clientId: 'installation-123456789', tunnelId: 'tunnel-a', mappingId: 'mapping-a', name: 'test node', protocol: 'https', subdomain: 'dsh-fixture' }
 async function temp(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-onenat-test-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir }
-function downloads({ corrupt = false, probeError = false, blocked = false, tag = 'r2026.11.06' } = {}) {
+function downloads({ corrupt = false, probeError = false, blocked = false, tag = 'r2026.11.06', assetName = asset } = {}) {
   const requests = []
   return {
     requests,
@@ -22,8 +25,8 @@ function downloads({ corrupt = false, probeError = false, blocked = false, tag =
       const url = String(input); requests.push(url)
       if (blocked) throw new Error('network unavailable')
       if (url.endsWith('/releases/latest')) return Response.json({ tag_name: tag })
-      if (url.endsWith('/checksums.txt')) return new Response(digest + '  ' + asset + '\n')
-      if (url.endsWith('/' + asset)) return new Response(corrupt ? 'tampered' : bytes)
+      if (url.endsWith('/checksums.txt')) return new Response(digest + '  ' + assetName + '\n')
+      if (url.endsWith('/' + assetName)) return new Response(corrupt ? 'tampered' : bytes)
       if (url === 'https://dsh-fixture.nat.example/') {
         if (probeError) throw new Error('certificate verify failed')
         return new Response('authenticated endpoint', { status: 401 })
@@ -264,4 +267,49 @@ test('log tail keeps recent sanitized lines for the settings UI', async t => {
   await tunnel.startManaged(managed)
   launches[0].process.stdout.write('first line\nauthtoken = ngk-installation-secret\nlast line')
   assert.deepEqual(tunnel.tailLogs(), ['first line', 'authtoken=[redacted]', 'last line'])
+})
+
+// Android 的客户端是绑定系统 bionic 的 NDK 产物：不继承宿主 env 里的快照加载器变量
+// （LD_PRELOAD / LD_LIBRARY_PATH 会把 Termux 前缀的 libc 拉进同一进程）与引擎令牌。
+const hostOnly = { LD_PRELOAD: '/prefix/lib/libtermux-exec-ld-preload.so', LD_LIBRARY_PATH: '/prefix/lib', TERMUX_EXEC__EXECVE_CALL__INTERCEPT: '1', DSH_PICK_TOKEN: 'host-secret' }
+function asAndroid(t, run) {
+  const real = { platform: Object.getOwnPropertyDescriptor(process, 'platform'), env: Object.fromEntries(Object.keys(hostOnly).map(key => [key, process.env[key]])) }
+  Object.defineProperty(process, 'platform', { value: 'android', configurable: true, enumerable: true, writable: true })
+  Object.assign(process.env, hostOnly)
+  t.after(() => {
+    Object.defineProperty(process, 'platform', real.platform)
+    for (const [key, value] of Object.entries(real.env)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
+  })
+  return run()
+}
+
+test('android client env forwards only generic variables, never loader or credential entries', async t => {
+  const env = { PATH: '/prefix/bin:/system/bin', HOME: '/data/home', TMPDIR: '/data/home/tmp', TZ: 'Asia/Shanghai', LANG: '', ...hostOnly }
+  assert.equal(androidExternalEnv(env), undefined)   // 非 Android：调用方保持继承宿主 env
+  await asAndroid(t, async () => {
+    assert.deepEqual(androidExternalEnv(env), { PATH: '/system/bin', HOME: '/data/home', TMPDIR: '/data/home/tmp', TZ: 'Asia/Shanghai' })
+    const live = androidExternalEnv()
+    for (const key of Object.keys(hostOnly)) assert.equal(key in live, false, key + ' must not reach the client')
+  })
+})
+
+test('android launch loads the client through linker64 with that minimal env', async t => {
+  const dir = await temp(t)
+  const real = childProcess.spawn
+  const seen = []
+  childProcess.spawn = (file, args, options) => { seen.push({ file, args, env: options.env }); return child() }
+  syncBuiltinESMExports()
+  t.after(() => { childProcess.spawn = real; syncBuiltinESMExports() })
+  await asAndroid(t, async () => {
+    const tunnel = new OnenatTunnel({ dir, onLocalPort: () => 45678, platform: 'android', arch: 'arm64', fetch: downloads({ assetName: 'onenat-client_android_arm64' }).fetch })
+    t.after(() => tunnel.close())
+    const state = await tunnel.startManaged(managed)
+    assert.equal(state.phase, 'connecting'); assert.equal(seen.length, 1)
+    assert.equal(seen[0].file, '/system/bin/linker64')
+    assert.deepEqual(seen[0].args.slice(0, 1), [path.join(dir, 'onenat-client_android_arm64')])
+    assert.ok(seen[0].args.includes('managed'))
+    const env = seen[0].env
+    assert.equal(env.PATH, '/system/bin'); assert.equal(env.HOME, process.env.HOME); assert.equal(env.TMPDIR, process.env.TMPDIR)
+    for (const key of Object.keys(hostOnly)) assert.equal(key in env, false, key + ' must not reach the client')
+  })
 })

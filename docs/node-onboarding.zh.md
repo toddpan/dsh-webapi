@@ -92,7 +92,8 @@ DSH 插件 (dsh-web-service)
 
 ## 平台与能力
 
-- 文件/目录能力：macOS、Linux（非 root，需 `/usr/bin/python3`）。
+- 文件/目录能力：macOS、Linux（非 root，需 `/usr/bin/python3`）；Android（DSH mobile，arm64，需快照内 Python 3.8+）。
+- Android 的差异：app 域不能直接 exec 应用数据目录里的 ELF，快照 python 与 ONENAT 客户端都经 `/system/bin/linker64` 显式加载；路径检查以应用沙箱（`DSH_FILES_DIR`）为信任边界，**只支持沙箱内目录**（外部存储等沙箱外路径明确拒绝）；系统禁止对 app 数据文件做硬链接，身份文件的「仅当不存在时创建」改用 `O_EXCL` 直建；内核不向 app 开放 `openat2`，改走与 macOS 相同的私有祖先描述符逐级校验。ONENAT 客户端以最小 env 启动（不继承引擎令牌与快照加载器变量）。
 - 命令执行隔离：Linux 需专用 bwrap rootfs；未配置时执行请求明确拒绝（file-only）。
 - `agents/invoke` 文本通道默认 `AGENT_RUNTIME_UNAVAILABLE`，不接宿主工具。
 - Windows 原生暂不支持节点运行时（明确报错）。

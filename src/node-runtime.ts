@@ -10,6 +10,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 // @ts-ignore vendored Windows adapter is native ESM
 import { windowsPath, protectWindowsDirectory, windowsPython } from '../vendor/security-node/windows-paths.mjs'
+// @ts-ignore vendored Android loader-env helper is native ESM
+import { androidLoaderEnv, androidPython, androidSpawnWrapper, androidTrustBoundary, androidCanonicalAppPath } from '../vendor/security-node/android-env.mjs'
 const windows = process.platform === 'win32'
 import type { ApiKeyStore } from './api-keys-store.js'
 import * as protocol from '../vendor/security-node/node-security.js'
@@ -62,9 +64,11 @@ const overlaps = (a: string, b: string) => within(a, b) || within(b, a)
 const sameRoots = (a: string[], b: string[]) => a.length === b.length && a.every((root, i) => root === b[i])
 
 const errorMessages: Record<string, string> = {
-  NODE_PLATFORM_UNSUPPORTED: '安全节点仅支持 macOS/Linux；Windows 不提供路径隔离。',
+  NODE_PLATFORM_UNSUPPORTED: '安全节点仅支持 macOS/Linux/Android；Windows 不提供路径隔离。',
   UNPRIVILEGED_UNIX_REQUIRED: '安全节点必须以非 root 的 Unix 用户运行。',
-  PYTHON_UNAVAILABLE: windows ? '未找到可运行的 DSH 内置 Python（3.8+），Windows 节点无法启动。' : '安全节点需要可运行的 /usr/bin/python3（Python 3.8+）；文件隔离不可用。',
+  PYTHON_UNAVAILABLE: windows ? '未找到可运行的 DSH 内置 Python（3.8+），Windows 节点无法启动。'
+    : process.platform === 'android' ? '未找到可运行的 DSH 快照 Python（3.8+），Android 节点无法启动。'
+    : '安全节点需要可运行的 /usr/bin/python3（Python 3.8+）；文件隔离不可用。',
   NO_WORKSPACE_ROOTS: '没有可导出的工作目录，请配置真实的工作区目录。',
   INVALID_WORKSPACE_ROOT: '工作区必须是规范的绝对目录路径。',
   SENSITIVE_ROOT_OVERLAP: '工作区不能覆盖节点身份、状态或 API Key 存储目录。',
@@ -92,15 +96,25 @@ function requireThat(condition: unknown, code: string): asserts condition {
 function safeError(error: unknown): NodeRuntimeError {
   if (error instanceof NodeRuntimeError) return error
   const code = (error as { code?: unknown })?.code
-  return new NodeRuntimeError(typeof code === 'string' && /^[A-Z_]{2,80}$/.test(code) ? code : 'NODE_RUNTIME_UNAVAILABLE')
+  const wrapped = typeof code === 'string' && /^[A-Z_]{2,80}$/.test(code) ? code : 'NODE_RUNTIME_UNAVAILABLE'
+  // 保留底层消息（如 spawn 路径/errno），否则现场只剩不可诊断的（CODE）
+  const detail = error instanceof Error && error.message ? error.message.split('\n').slice(0, 2).join(' | ').slice(0, 300) : undefined
+  return new NodeRuntimeError(wrapped, detail)
 }
 
 /** Keep the original runtime's private-ancestor and no-symlink contract. */
 async function privateDirectory(target: string, own = false): Promise<void> {
   if (windows) return windowsPath(target, true)
   requireThat(path.isAbsolute(target) && path.normalize(target) === target && target !== '/', 'UNTRUSTED_CONFIG_PATH')
-  let current = path.parse(target).root
-  for (const part of target.slice(current.length).split(path.sep)) {
+  // Android：应用沙箱为信任边界（同 vendor privatePath）。边界内逐级检查；边界上
+  // 的 /data、/data/user/0（符号链接）与 system 属主由 OS 隔离兜底；沙箱外目标拒绝。
+  const boundary = androidTrustBoundary()
+  const canonical = boundary ? androidCanonicalAppPath(target) : target
+  if (boundary) {
+    requireThat(canonical === boundary || canonical.startsWith(boundary + path.sep), 'UNTRUSTED_CONFIG_PATH')
+  }
+  let current = boundary && canonical.startsWith(boundary + path.sep) ? boundary : path.parse(canonical).root
+  for (const part of canonical.slice(current.length).split(path.sep).filter(Boolean)) {
     current = path.join(current, part)
     let st
     try { st = await lstat(current) } catch (error) {
@@ -111,7 +125,7 @@ async function privateDirectory(target: string, own = false): Promise<void> {
       : ![0, process.getuid!()].includes(st.uid) ? '不属于当前用户或 root'
       : st.mode & 0o022 ? '权限 ' + (st.mode & 0o777).toString(8).padStart(4, '0') + ' 允许其他用户写入；请移除组和其他用户的写权限后重试' : ''
     if (reason) throw new NodeRuntimeError('UNTRUSTED_CONFIG_PATH', '目录「' + current + '」' + reason + '。')
-    if (current === target && own && st.uid !== process.getuid!()) throw new NodeRuntimeError('ROOT_OWNER_REQUIRED', '目录必须属于当前用户：' + current)
+    if (current === canonical && own && st.uid !== process.getuid!()) throw new NodeRuntimeError('ROOT_OWNER_REQUIRED', '目录必须属于当前用户：' + current)
   }
 }
 
@@ -148,7 +162,20 @@ async function writePrivate(file: string, content: string, createOnly = false): 
     await handle.writeFile(content, 'utf8')
     await handle.sync()
     await handle.close()
-    if (createOnly) await link(temporary, file)
+    if (createOnly) {
+      if (process.platform === 'android') {
+        // Android SEPolicy 拒绝 untrusted_app 对 app_data_file 的 link（硬链接攻击缓解）。
+        // 改用 O_EXCL 直建目标文件达成「仅当不存在时创建」：已存在抛 EEXIST（调用方容忍），
+        // 新建即独占。小文件一次 write 落盘后 fsync，进程被杀不会留下半截；写入中途失败
+        // 则删掉自己刚建的目标（O_EXCL 已证明它归本次所有），避免下次启动沿用残缺身份。
+        // tmp 与句柄由 finally 清理，目录项由随后的 directory.sync() 落盘。
+        const direct = await open(file, F.O_WRONLY | F.O_CREAT | F.O_EXCL | F.O_NOFOLLOW, 0o600)
+        try { await direct.writeFile(content, 'utf8'); await direct.sync() }
+        catch (error) { await unlink(file).catch(() => {}); throw error }
+        finally { await direct.close().catch(() => {}) }
+      }
+      else await link(temporary, file)
+    }
     else { await rename(temporary, file); exists = false }
     if (!windows) {
       const directory = await open(path.dirname(file), F.O_RDONLY | F.O_DIRECTORY | F.O_NOFOLLOW)
@@ -200,14 +227,24 @@ export class NodeRuntime {
 
   private async preflight(): Promise<void> {
     if (windows) { await windowsPython(); this.preflightDone = true; return }
-    requireThat(['darwin', 'linux'].includes(process.platform), 'NODE_PLATFORM_UNSUPPORTED')
+    requireThat(['darwin', 'linux', 'android'].includes(process.platform), 'NODE_PLATFORM_UNSUPPORTED')
     requireThat(typeof process.getuid === 'function' && (process.getuid() !== 0 || this.options.allowRoot === true), 'UNPRIVILEGED_UNIX_REQUIRED')
     if (this.preflightDone) return
     try {
-      await execFileAsync('/usr/bin/python3', ['-I', '-c',
-        'import os,sys; assert sys.version_info >= (3,8); assert os.O_NOFOLLOW and os.O_DIRECTORY; import ctypes,fcntl,resource'],
-      { env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, timeout: 5000, maxBuffer: 4096 })
-    } catch { throw new NodeRuntimeError('PYTHON_UNAVAILABLE') }
+      // Android：app 域直接 exec 快照 ELF 恒 EACCES，与壳侧一致走 /system/bin/linker64
+      // 加载。linker64 保留原始 exec argv（argv[0] 是 linker64 而非 python 路径），CPython
+      // 无法由 argv[0] 推出前缀，而 -I 又会忽略 PYTHONHOME；故 Android 探针去掉 -I，stdlib
+      // 定位交给 androidLoaderEnv 显式给出的 PYTHONHOME（最小 env、无 PYTHONPATH，隔离面不变）。
+      const real = androidPython()
+      const wrap = androidSpawnWrapper(real || '/usr/bin/python3')
+      const probeArgs = ['-c', 'import os,sys; assert sys.version_info >= (3,8); assert os.O_NOFOLLOW and os.O_DIRECTORY; import ctypes,fcntl,resource']
+      await execFileAsync(wrap.file, real ? [...wrap.prefix, ...probeArgs] : ['-I', ...probeArgs],
+      { env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', ...androidLoaderEnv() }, timeout: 5000, maxBuffer: 4096 })
+    } catch (error) {
+      // 保留底层原因（exit code / 首行 stderr），否则现场只剩不可诊断的 PYTHON_UNAVAILABLE
+      const detail = error instanceof Error ? error.message.split('\n').slice(0, 2).join(' | ').slice(0, 300) : undefined
+      throw new NodeRuntimeError('PYTHON_UNAVAILABLE', detail)
+    }
     this.preflightDone = true
   }
 

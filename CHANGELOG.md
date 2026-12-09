@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+Android (arm64) support for the WorkBuddy **node binding** ("安全节点") — the gap left open in 0.9.1. On a DSH mobile APK the full flow now completes: account login → provision → ONENAT tunnel online → one-time pairing → `bind`, and the node answers on its public origin.
+
+Plugin changes:
+
+- `node-runtime` / `security-node-service` / `security-node-fs.py`: the platform gate accepts `android`. The snapshot Python is launched through `/system/bin/linker64` with only the Termux loader variables forwarded (no host credential); the Python probe drops `-I` because an explicit `linker64` launch keeps the raw argv (`argv[0]` is the linker), so CPython cannot derive its prefix and needs the explicit `PYTHONHOME`.
+- Path checks use the app sandbox (`DSH_FILES_DIR`) as the trust boundary and walk only app-owned components below it: the app domain cannot open system directories such as `/data` as fds, and the legacy `/data/data/<pkg>` string form is aliased to `/data/user/0/<pkg>`. Paths outside the sandbox are rejected (`UNTRUSTED_CONFIG_PATH` / `ROOT_OUTSIDE_SANDBOX`) — external storage is not supported yet.
+- `open_beneath` uses the pinned private-ancestor descriptor walk (the macOS contract) instead of `openat2`, which the kernel does not expose to the app domain.
+- Identity files are created with `O_EXCL` instead of `link()`: SELinux denies hard links on app data files. A failed write removes the target it just created so a later start never adopts a truncated identity.
+- `PYTHON_UNAVAILABLE` and `FS_REJECTED` keep the underlying detail (exit code / first stderr line, errno and strerror) instead of a bare code.
+- `onenat-tunnel`: the client is launched through `/system/bin/linker64` with a minimal environment (`PATH`, `HOME`, `TMPDIR`, `TZ`, `LANG`) rather than the inherited host env, which carries engine tokens and the snapshot loader variables. Other platforms keep inheriting the host env.
+
+Client and release side (`toddpan/onenat`): the android asset is now built with the NDK and cgo (`8a5d1b8`). A static build starts but can never resolve names on Android — there is no `/etc/resolv.conf`, so Go's pure resolver falls back to `[::1]:53` — and the client shifts `argv` once when loaded through `linker64` (`42c52d4`). The android assets on `r2026.11.16` were replaced accordingly, and its two android `checksums.txt` lines were restored to `<sha256>  <file>` order: they had been uploaded reversed, which `checksumFor` rejects, so a fresh Android install failed with `ONENAT checksums.txt 未包含 onenat-client_android_arm64`.
+
+Validation: `tsc` clean; `npm run test:node-onboarding` 31 pass / 1 skip / 1 fail, the failure being the pre-existing `onenat client check-update and upgrade manage the release lifecycle` (fails identically on the clean tree: the fixture does not know the mirror-source URLs, so the surfaced error is `Unexpected release URL` instead of `SHA256`). New cases cover the Android launch path (`linker64` + minimal env, mutation-checked), the env whitelist, and the sandbox-boundary identity write. End-to-end on the Android 15 arm64 emulator with the release-built client: fresh client install from the GitHub release, tunnel `online`, settings page 「绑定成功，这台 DSH 已加入你的 WorkBuddy。」, and the public origin answering from outside the device with the node's `workbuddy.node-security/1` challenge. Not verified on a physical arm64 device; the CI NDK step has not run on a GitHub runner yet.
+
 ## 0.9.1 — 2026-12-08
 
 Android (arm64) platform support for the ONENAT tunnel — the plugin no longer dies at load on Android, and the settings page renders.

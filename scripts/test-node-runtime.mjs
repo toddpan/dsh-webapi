@@ -311,11 +311,16 @@ smoke('pause resumes without rotating identity and prepare restores an unused ti
 
 test('preflight reports explicit unavailable errors for simulated Windows, root and missing Python', async () => {
   for (const [name, setup, code, optionsJs = ''] of [
-    ['windows', "Object.defineProperty(process, 'platform', { value: 'win32' });", 'NODE_PLATFORM_UNSUPPORTED'],
+    // Windows 是受支持的平台（vendor windows-paths 探测 DSH 内置 python.exe）；
+    // 模拟环境没有该 python ⇒ 到达 Python 门并报 PYTHON_UNAVAILABLE。
+    ['windows', "Object.defineProperty(process, 'platform', { value: 'win32' });", 'PYTHON_UNAVAILABLE'],
     ['root', "Object.defineProperty(process, 'platform', { value: 'linux' }); process.getuid = () => 0;", 'UNPRIVILEGED_UNIX_REQUIRED'],
     ['python', "Object.defineProperty(process, 'platform', { value: 'darwin' }); process.getuid = () => 501; child.execFile = (...args) => { queueMicrotask(() => args.at(-1)(Object.assign(new Error('missing'), {code:'ENOENT'}))); }; syncBuiltinESMExports();", 'PYTHON_UNAVAILABLE'],
     // allowRoot 放过 root 门（root 模拟用户）后应到达下一个门（Python 探测）
     ['root-allowRoot-python', "Object.defineProperty(process, 'platform', { value: 'linux' }); process.getuid = () => 0; child.execFile = (...args) => { queueMicrotask(() => args.at(-1)(Object.assign(new Error('missing'), {code:'ENOENT'}))); }; syncBuiltinESMExports();", 'PYTHON_UNAVAILABLE', 'allowRoot: true'],
+    // Android 过平台门后到达 Python 探测；且 execFile 收到的 env 必须带快照加载器变量
+    // （内联断言：env 透传失败时报 ANDROID_ENV_LOADER_MISSING，表预期 PYTHON_UNAVAILABLE 即失败）
+    ['android-python-env', "Object.defineProperty(process, 'platform', { value: 'android' }); process.getuid = () => 10207; process.env.LD_LIBRARY_PATH = '/data/files/usr/lib'; process.env.LD_PRELOAD = '/data/files/usr/lib/libtermux-exec-ld-preload.so'; child.execFile = (...args) => { const env = args.at(-2) && args.at(-2).env || {}; const ok = env.LD_LIBRARY_PATH === '/data/files/usr/lib' && !!env.LD_PRELOAD; queueMicrotask(() => args.at(-1)(Object.assign(new Error(ok ? 'missing' : 'env not forwarded'), {code: ok ? 'PYTHON_UNAVAILABLE' : 'ANDROID_ENV_LOADER_MISSING'}))); }; syncBuiltinESMExports(); ", 'PYTHON_UNAVAILABLE'],
   ]) {
     const dir = path.join(temporary, 'preflight-' + name)
     const source = "import child from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module'; import assert from 'node:assert/strict'; "
@@ -325,6 +330,40 @@ test('preflight reports explicit unavailable errors for simulated Windows, root 
     await execFileAsync(process.execPath, ['--input-type=module', '-e', source], { timeout: 5000, maxBuffer: 4096 })
     await assert.rejects(lstat(dir), error => error.code === 'ENOENT')
   }
+})
+
+// Android 禁止对 app 数据文件做 link()：身份私钥的「仅当不存在时创建」改走 O_EXCL 直建；
+// 路径检查以应用沙箱（DSH_FILES_DIR）为信任边界，只走边界内的组件，边界外的目标拒绝。
+// 在宿主上用临时目录充当沙箱来模拟 android（Python 探测放行；broker 因宿主没有
+// /system/bin/linker64 必然起不来），断言身份文件已按私有权限落盘、无残留临时文件。
+test('android keeps identity inside the sandbox boundary and creates it with an exclusive direct write', { skip: !supported }, async () => {
+  const files = path.join(temporary, 'android-files')       // 充当 DSH_FILES_DIR（沙箱边界）
+  const home = path.join(files, 'home')
+  const dir = path.join(home, 'node')
+  const pem = path.join(dir, 'identity.pem')
+  const outside = path.join(temporary, 'android-outside')
+  const moduleUrl = name => pathToFileURL(path.join(pkg, 'lib', name)).href
+  const source = "import child from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module'; import assert from 'node:assert/strict'; import {lstat, mkdir, readdir, readFile} from 'node:fs/promises'; "
+    + "Object.defineProperty(process, 'platform', {value: 'android'}); "
+    + "process.env.DSH_FILES_DIR = " + JSON.stringify(files) + "; process.env.TERMUX__PREFIX = '/data/files/usr'; "
+    + "const seen = []; child.execFile = (...args) => { seen.push([args[0], args[1].slice(0, 2)]); queueMicrotask(() => args.at(-1)(null, '', '')); }; syncBuiltinESMExports(); "
+    + "const {NodeRuntime} = await import(" + JSON.stringify(moduleUrl('node-runtime.js')) + ");"
+    + "const {ApiKeyStore} = await import(" + JSON.stringify(moduleUrl('api-keys-store.js')) + ");"
+    + "await mkdir(" + JSON.stringify(path.join(home, 'workspaces')) + ", {recursive: true, mode: 0o700});"
+    + "const keyStore = new ApiKeyStore('', " + JSON.stringify(path.join(home, 'keys')) + ");"
+    + "const options = {keyStore, getRoots: () => [" + JSON.stringify(path.join(home, 'workspaces')) + "], getDshRef: async () => null};"
+    // 沙箱外的目录在创建身份之前就必须被拒绝（identity() 先 mkdir 再校验，目录可为空但不得落任何文件）
+    + "const stray = new NodeRuntime({dir: " + JSON.stringify(outside) + ", ...options});"
+    + "await assert.rejects(stray.prepare(), error => error.code === 'UNTRUSTED_CONFIG_PATH'); await stray.close();"
+    + "assert.deepEqual(await readdir(" + JSON.stringify(outside) + ").catch(error => { assert.equal(error.code, 'ENOENT'); return [] }), []);"
+    + "const runtime = new NodeRuntime({dir: " + JSON.stringify(dir) + ", ...options});"
+    + "await assert.rejects(runtime.prepare()); assert.equal(runtime.status().running, false); await runtime.close();"
+    // Python 探测（两次 prepare 各一次）：linker64 前置 + 快照 python 真实路径，且不带 -I（它会忽略显式 PYTHONHOME）
+    + "const probe = ['/system/bin/linker64', ['/data/files/usr/bin/python3', '-c']]; assert.deepEqual(seen, [probe, probe]);"
+    + "assert.deepEqual((await readdir(" + JSON.stringify(dir) + ")).sort(), ['identity.pem', 'node.json', 'state']);"
+    + "assert.match(await readFile(" + JSON.stringify(pem) + ",'utf8'), /^-----BEGIN PRIVATE KEY-----/);"
+    + "const st = await lstat(" + JSON.stringify(pem) + "); assert.equal(st.mode & 0o777, 0o600); assert.equal(st.nlink, 1);"
+  await execFileAsync(process.execPath, ['--input-type=module', '-e', source], { timeout: 20000, maxBuffer: 8192 })
 })
 
 test('unsupported platforms report unavailability before creating identity', { skip: supported }, async () => {

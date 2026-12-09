@@ -39,6 +39,31 @@ DIRECTORY = os.O_DIRECTORY
 CLOEXEC = os.O_CLOEXEC
 PORTABLE = '--test-portable-fs' in sys.argv
 DARWIN_FILES = '--darwin-files' in sys.argv and sys.platform == 'darwin'
+# Android (DSH mobile snapshot): the app domain may resolve through system paths but
+# opening a directory fd on them (e.g. /data) is SELinux-denied. The trust boundary is
+# the app files dir; registration walks only components below it (all app-owned).
+ANDROID_FILES = None
+ANDROID_ALIASES = []
+for _arg in sys.argv:
+    if _arg.startswith('--android-files='):
+        ANDROID_FILES = _arg.split('=', 1)[1].rstrip('/') or None
+    elif _arg.startswith('--android-path-alias='):
+        _pair = _arg.split('=', 1)[1]
+        _sep = _pair.find('=')
+        if _sep > 0:
+            ANDROID_ALIASES.append((_pair[:_sep].rstrip('/'), _pair[_sep + 1:].rstrip('/')))
+
+
+def android_canonical(path):
+    """Legacy app data dir (/data/data/<pkg>) and /data/user/0/<pkg> are the same
+    inode; the registry may record either string form. Normalize before the
+    sandbox-boundary check."""
+    for _from, _to in ANDROID_ALIASES:
+        if path == _from:
+            return _to
+        if path.startswith(_from + '/'):
+            return _to + path[len(_from):]
+    return path
 
 
 class Denied(Exception):
@@ -65,7 +90,7 @@ def private_dir(st):
 
 
 def open_beneath(fd, path, flags):
-    if PORTABLE or DARWIN_FILES:
+    if PORTABLE or DARWIN_FILES or ANDROID_FILES:
         # Every ancestor is private; untrusted executions never share the service uid.
         cur = os.dup(fd)
         try:
@@ -104,9 +129,20 @@ def open_beneath(fd, path, flags):
 
 def register_root(path):
     require(isinstance(path, str) and path.startswith('/') and os.path.normpath(path) == path and path != '/', 'INVALID_ROOT')
-    fd = os.open('/', os.O_RDONLY | DIRECTORY | CLOEXEC)
+    if ANDROID_FILES:
+        # Android: open the sandbox boundary directly (app_data_file dir open is granted
+        # to the owning app), then walk only app-owned components below it. Opening
+        # system directories (e.g. /data) as fds is SELinux-denied for the app domain.
+        path = android_canonical(path)
+        require(path == ANDROID_FILES or path.startswith(ANDROID_FILES + '/'), 'ROOT_OUTSIDE_SANDBOX')
+        relative = os.path.relpath(path, ANDROID_FILES)
+        start = os.open(ANDROID_FILES, os.O_RDONLY | DIRECTORY | CLOEXEC)
+    else:
+        relative = path.strip('/')
+        start = os.open('/', os.O_RDONLY | DIRECTORY | CLOEXEC)
+    fd = start
     try:
-        for part in path.strip('/').split('/'):
+        for part in relative.split('/'):
             nxt = os.open(part, os.O_RDONLY | DIRECTORY | NOFOLLOW | CLOEXEC, dir_fd=fd)
             os.close(fd)
             fd = nxt
@@ -310,7 +346,7 @@ def broker():
                 for workspace in req['workspaces']:
                     require(workspace['workspaceId'] not in roots, 'DUPLICATE_WORKSPACE')
                     roots[workspace['workspaceId']] = (register_root(workspace['root']), workspace)
-                result = {'ready': True, 'resolver': 'portable-test-only' if PORTABLE else 'darwin-private-descriptors' if DARWIN_FILES else 'linux-openat2'}
+                result = {'ready': True, 'resolver': 'portable-test-only' if PORTABLE else 'darwin-private-descriptors' if DARWIN_FILES else 'android-private-descriptors' if ANDROID_FILES else 'linux-openat2'}
             elif req['op'] == 'register-child':
                 parent, parent_ws = roots[req['parentWorkspaceId']]
                 relative = relpath(req['relative'])
@@ -357,7 +393,13 @@ def broker():
                     raise Denied('UNKNOWN_OPERATION')
             print(json.dumps({'id': req['id'], 'ok': True, 'result': result}), flush=True)
         except Exception as exc:
-            code = str(exc) if isinstance(exc, Denied) else 'FS_REJECTED'
+            if isinstance(exc, Denied):
+                code = str(exc)
+            elif isinstance(exc, OSError):
+                # 保留 errno/strerror，否则现场只剩不可诊断的 FS_REJECTED
+                code = 'FS_REJECTED:' + type(exc).__name__ + ':' + str(exc.errno) + ':' + str(exc.strerror or '')
+            else:
+                code = 'FS_REJECTED'
             print(json.dumps({'id': req.get('id') if isinstance(req, dict) else None, 'ok': False, 'error': code}), flush=True)
     for fd, _ in roots.values():
         os.close(fd)

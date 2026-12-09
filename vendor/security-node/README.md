@@ -6,10 +6,19 @@ Copied from the WorkBuddy working tree on 2026-11-16: scripts/security-node-serv
 
 Unchanged source SHA-256:
 
-- security-node-fs.py: b5d76eb100f970efa6fa00681fbd80e67839e138e4fb08db5f19f5b51d332356
+- security-node-fs.py: b5d76eb100f970efa6fa00681fbd80e67839e138e4fb08db5f19f5b51d332356 (original; Android delta below)
 - source/node-security.ts: 14701ddd94415aab530131102f599d64b19a670014a901c1d3d128c485f14834
 
-The service changes only add broker stdio/completion handling, running state, startup cleanup, idempotent close awaiting broker exit, listener shutdown after broker exit and an explicit missing Linux rootfs diagnostic. Path restrictions and permissions are preserved.
+Android (DSH mobile) delta on security-node-fs.py — current SHA-256 c3e35bb0ec63f6fe6a9a3befa0cabe19354a7924cceb642a10bfbdd1ccb04a22:
+
+- `--android-files=<sandbox>` mode: register_root opens the app-sandbox boundary directory directly and walks only app-owned components below it. The app domain may resolve through system paths but opening system directories (/data) as fds is SELinux-denied, so the desktop walk from `/` cannot run; above the boundary isolation is OS-enforced.
+- `--android-path-alias=<from>=<to>`: the registry may record the legacy app dir string form (/data/data/<pkg>) that aliases /data/user/0/<pkg>; the alias canonicalizes before the boundary check.
+- `open_beneath` runs the pinned private-ancestor descriptor walk (same contract as darwin production) instead of the Linux openat2 syscall: the raw openat2 syscall is unavailable to the app domain (app seccomp/kernel), and file-only mode makes no execution/isolation claims.
+- OSError in an op is reported as `FS_REJECTED:<type>:<errno>:<strerror>` instead of a bare FS_REJECTED (diagnosability only; policy codes unchanged).
+
+The service changes only add broker stdio/completion handling, running state, startup cleanup, idempotent close awaiting broker exit, listener shutdown after broker exit, an explicit missing Linux rootfs diagnostic, and Android (DSH mobile snapshot) support: the platform gate accepts `android` and `android-env.mjs` forwards only the Termux loader variables (`LD_PRELOAD`, `TERMUX_EXEC__*`, `LD_LIBRARY_PATH`, `OPENSSL_CONF`) into the otherwise-minimal python spawn env so the snapshot python resolves; no credential is inherited. Path restrictions and permissions are preserved.
+
+Android argv note: an explicit `/system/bin/linker64 <elf> <args…>` launch keeps the raw exec argv, so the target sees `argv[0] = /system/bin/linker64` and the real program at `argv[1]` (`/proc/self/cmdline` on device). CPython therefore cannot derive its prefix from `argv[0]`, which is why `androidLoaderEnv()` sets `PYTHONHOME` explicitly; a program that parses `argv` must shift it itself (the onenat client does this in `ParseArgs`). `androidExternalEnv()` is the counterpart for externally released binaries that bind the system bionic (the NDK-built onenat client): it returns only `PATH=/system/bin` plus `HOME`/`TMPDIR`/`TZ`/`LANG`, because the Termux loader variables would pull the prefix libc into a system-bionic process and the host env carries engine tokens the tunnel client has no need for.
 
 Rebuild protocol from the plugin root:
 

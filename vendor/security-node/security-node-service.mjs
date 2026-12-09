@@ -43,6 +43,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { performance } from 'node:perf_hooks'
 import { windowsPath, windowsPython } from './windows-paths.mjs'
+import { androidLoaderEnv, androidPython, androidSpawnWrapper, androidTrustBoundary, androidCanonicalAppPath, androidLegacyAppAlias } from './android-env.mjs'
 const windows = process.platform === 'win32'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -90,8 +91,20 @@ export async function invokeTextAgent(runtime, input) {
 async function privatePath(target, directory = false) {
   if (windows) return windowsPath(target, directory)
   requireThat(path.isAbsolute(target) && path.normalize(target) === target && target !== '/', 'INVALID_CONFIG_PATH')
-  const parts = target.split('/').filter(Boolean)
-  let current = '/'
+  // Android：应用沙箱是信任边界。边界内保持原逐级检查（属主/无符号链接/无组他人写位）；
+  // 边界之上跳过——/data 属 system、/data/user/0 是符号链接，桌面 Unix 逐级断言在
+  // Android 路径上天然不成立，沙箱外的隔离由 OS 强制。边界外的目标一律拒绝
+  //（Android 暂只支持沙箱内路径，外部存储等场景待后续单独设计）。
+  const boundary = androidTrustBoundary()
+  let start = '/'
+  let walkTarget = target
+  if (boundary) {
+    walkTarget = androidCanonicalAppPath(target)
+    requireThat(walkTarget === boundary || walkTarget.startsWith(boundary + '/'), 'INVALID_CONFIG_PATH')
+    start = boundary
+  }
+  const parts = walkTarget.slice(start.length).split('/').filter(Boolean)
+  let current = start
   for (let i = 0; i < parts.length; i++) {
     current = path.join(current, parts[i])
     const st = await fs.lstat(current)
@@ -141,14 +154,22 @@ export async function runtimeDigest(root) {
 function python(args) {
   // Explicit minimal environment: neither platform credentials nor management keys
   // from the launching process are inherited by broker/supervisor/user command.
-  return spawn('/usr/bin/python3', [helper, ...args], {
-    env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, stdio: ['pipe', 'pipe', 'pipe'],
+  // Android: the app domain cannot exec app-data ELFs directly (SELinux EACCES);
+  // like the host shell we route through /system/bin/linker64. linker64 keeps the
+  // raw exec argv, so the target sees argv[0] = linker64 and the real interpreter
+  // at argv[1]; CPython cannot derive its prefix from that argv[0], hence the
+  // explicit PYTHONHOME. The loader env (LD_LIBRARY_PATH/OPENSSL_CONF/PYTHONHOME…)
+  // comes from androidLoaderEnv only.
+  const target = androidPython() || '/usr/bin/python3'
+  const wrap = androidSpawnWrapper(target)
+  return spawn(wrap.file, [...wrap.prefix, helper, ...args], {
+    env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', ...androidLoaderEnv() }, stdio: ['pipe', 'pipe', 'pipe'],
   })
 }
 function createBroker(pythonPath) {
   const child = windows ? spawn(pythonPath, ['-I', '-X', 'utf8', path.join(here, 'security-node-windows.py')], {
     env: { SystemRoot: process.env.SystemRoot, PYTHONIOENCODING: 'utf-8' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-  }) : python(process.platform === 'darwin' ? ['--darwin-files'] : [])
+  }) : androidTrustBoundary() ? python(['--android-files=' + androidTrustBoundary(), ...androidLegacyAppAlias()]) : python(process.platform === 'darwin' ? ['--darwin-files'] : [])
   const pending = new Map()
   let dead = false
   let sequence = 0
@@ -204,7 +225,7 @@ export async function startSecurityNode(config, protocol) {
   const P = protocol
   // 宿主显式开启 allowRoot 时放行 root：uid 归属校验失去隔离意义，路径范围防线
   // （pinned 目录 + O_NOFOLLOW + 祖先目录校验）保留；仅限 DSH 宿主本身即 root 的单用户机器。
-  requireThat(windows || ['linux', 'darwin'].includes(process.platform)
+  requireThat(windows || ['linux', 'darwin', 'android'].includes(process.platform)
     && (process.getuid?.() !== 0 || config.allowRoot === true), 'UNPRIVILEGED_UNIX_REQUIRED')
   requireThat(identifier(config.nodeId) && config.issuerKeys && typeof config.issuerKeys === 'object', 'INVALID_NODE_CONFIG')
   requireThat(['127.0.0.1', '::1'].includes(config.host ?? '127.0.0.1'), 'LOOPBACK_BIND_REQUIRED')

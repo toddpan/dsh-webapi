@@ -3,6 +3,8 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { ReadableStreamReadResult } from 'node:stream/web'
+// @ts-ignore vendored Android loader-env helper is native ESM
+import { androidExternalEnv, androidSpawnWrapper } from '../vendor/security-node/android-env.mjs'
 
 const RELEASE_REPO = 'toddpan/onenat'
 /** GitHub 直连被墙/限速时的加速镜像；仅替换下载主机，SHA256 校验兜底保证内容与官方一致。 */
@@ -462,7 +464,15 @@ export class OnenatTunnel {
     if (!this.binary) throw new Error('ONENAT 客户端尚未安装')
     this.stopped = false; this.phase = 'connecting'; this.lastError = undefined; this.publicUrl = undefined; this.origin = undefined
     this.startedAt = Date.now()
-    const child = this.opts.spawnClient ? this.opts.spawnClient(this.binary, ['-log=stdout', '-log-level=INFO', '-config=' + this.configFile, 'managed']) : spawn(this.binary, ['-log=stdout', '-log-level=INFO', '-config=' + this.configFile, 'managed'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, cwd: this.opts.dir })
+    // Android：app 域直接 exec 快照/插件目录 ELF 恒 EACCES，与壳侧一致经
+    // /system/bin/linker64 加载。注意 linker64 保留原始 exec argv（argv[0] 是
+    // linker64、真实路径在 argv[1]），客户端在 ParseArgs 里对这种形态做了一次平移。
+    // env 走最小集合：客户端是绑定系统 bionic 的 NDK 产物，不需要快照加载器变量，
+    // 也不应拿到宿主 env 里的引擎令牌（见 androidExternalEnv）。非 Android 返回
+    // undefined，保持继承宿主 env 的原行为。
+    const wrap = androidSpawnWrapper(this.binary)
+    const spawnArgs = ['-log=stdout', '-log-level=INFO', '-config=' + this.configFile, 'managed']
+    const child = this.opts.spawnClient ? this.opts.spawnClient(this.binary, spawnArgs) : spawn(wrap.file, [...wrap.prefix, ...spawnArgs], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, cwd: this.opts.dir, env: androidExternalEnv() })
     this.child = child
     const log = (chunk: Buffer) => {
       const text = this.sanitize(chunk.toString('utf8').slice(-8_000))
