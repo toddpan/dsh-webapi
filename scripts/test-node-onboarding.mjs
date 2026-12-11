@@ -32,10 +32,13 @@ await writeFile(path.join(pkg, 'package.json'), '{"type":"module"}')
 await writeFile(path.join(backendDir, 'package.json'), '{"type":"module"}')
 const tsc = path.join(root, 'node_modules/typescript/bin/tsc')
 function compile(cwd, inputs, output, noCheck = false) {
-  const result = spawnSync(process.execPath, [tsc, ...inputs, '--outDir', output,
+  // cwd 必须避开含 tsconfig.json 的目录（TypeScript 6 起 TS5112 拒绝「tsconfig + 命令行文件」并存）：
+  // 输入按原 cwd 解析为绝对路径后统一在临时目录下编译，@types 通过显式 --typeRoots 指回本仓库。
+  const cwdTypes = path.join(root, 'node_modules/@types')
+  const result = spawnSync(process.execPath, [tsc, ...inputs.map((p) => path.resolve(cwd, p)), '--outDir', output,
     '--target', 'ES2023', '--module', 'NodeNext', '--moduleResolution', 'NodeNext',
-    '--skipLibCheck', '--esModuleInterop', '--types', 'node', ...(noCheck ? ['--noCheck'] : ['--strict'])],
-  { cwd, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+    '--skipLibCheck', '--esModuleInterop', '--types', 'node', '--typeRoots', cwdTypes, ...(noCheck ? ['--noCheck'] : ['--strict'])],
+  { cwd: temporary, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
   assert.equal(result.status, 0, 'Fixture compilation failed:\n' + result.stdout + result.stderr)
 }
 compile(root, ['src/node-onboarding.ts', 'src/node-connection-page.ts'], path.join(pkg, 'lib'))

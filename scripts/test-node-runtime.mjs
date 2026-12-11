@@ -24,10 +24,13 @@ after(async () => {
 const pkg = path.join(temporary, 'installed-package')
 await mkdir(pkg)
 await writeFile(path.join(pkg, 'package.json'), '{"type":"module"}')
+// cwd 必须避开含 tsconfig.json 的目录（TypeScript 6 起 TS5112 拒绝「tsconfig + 命令行文件」并存），
+// 类型解析改用显式 --typeRoots 指回仓库 node_modules/@types（TS2+ 均支持，无版本兼容问题）。
 const compile = spawnSync(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'),
   path.join(root, 'src/node-runtime.ts'), '--outDir', path.join(pkg, 'lib'),
-  '--target', 'ES2023', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', '--strict', '--skipLibCheck', '--types', 'node'],
-{ cwd: root, encoding: 'utf8' })
+  '--target', 'ES2023', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', '--strict', '--skipLibCheck', '--types', 'node',
+  '--typeRoots', path.join(root, 'node_modules/@types')],
+{ cwd: temporary, encoding: 'utf8' })
 assert.equal(compile.status, 0, compile.stdout + compile.stderr)
 await cp(path.join(root, 'vendor/security-node'), path.join(pkg, 'vendor/security-node'), { recursive: true })
 const { NodeRuntime } = await import(pathToFileURL(path.join(pkg, 'lib/node-runtime.js')).href)

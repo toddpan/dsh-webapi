@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.3 — 2026-12-11
+
+Machine-readable OpenAPI completeness for the remote file endpoints — external agents that read `openapi.json` no longer mis-detect `/fs/*` as missing and blind-probe the node.
+
+- `GET /api/v1/openapi.json` now declares all five remote-file endpoints with accurate methods, parameters and response schemas: `GET /fs/list` (optional `path` defaulting to the home directory, `all`/`files` toggles, 2000-entry truncation), `GET /fs/download` (required `path` plus the `inline=1` preview parameter, binary response), `POST /fs/mkdir` (JSON body `{path, name}`, 409 `ALREADY_EXISTS`), `POST /fs/upload` (query `path` + optional `filename`; both `multipart/form-data` and raw `application/octet-stream` request bodies, `-1`-suffix dedupe), and `DELETE /fs/remove` (required `path` query parameter, 403 guard for `/` and the home directory root). Spec generation is now exported (`generateOpenApiSpec`) with a slim declared type so `lib/types/openapi.d.ts` stays readable.
+- Embedded security-node broker (`vendor/security-node/security-node-fs.py`, TASK-157 refresh): missing paths (ENOENT) and file-parented paths (ENOTDIR) are reported as a dedicated `NOT_FOUND` error that the platform maps to 404, instead of the generic `FS_REJECTED` that surfaced as 403 PERMISSION_DENIED to AI clients. Containment denials are unaffected — the strict path grammar raises `Denied` before existence is consulted. (Shipped to nodes on 2026-12-05, now properly landed in the package.)
+- New regression suite `scripts/test-openapi-fs.mjs` (10 tests, `npm run test:openapi-fs`): boots a real HTTP server with the actual router and asserts (a) the served `openapi.json` contains the five endpoints with accurate parameters, (b) every declared operation resolves to a registered route and no fs route is undeclared (upload must be `rawBody`), and (c) end-to-end behavior per endpoint — list defaulting/`all=1`/relative-path 400, download bytes + `inline` disposition flip, mkdir 409/400, multipart multi-file + dedupe + raw stream + `X-Filename`, remove recursion + 403 guard + 404.
+- TypeScript 6 compatibility for the fixture-compiling suites (`test-node-runtime`, `test-node-onboarding`): fixture tsc invocations now run from a `tsconfig`-free working directory with explicit `--typeRoots` (TS 6 rejects "tsconfig.json + files on the command line" with TS5112; TS 5 and 6 both pass).
+
+Validation: full local suite green — `test-openapi-fs` 10/10, ONENAT-tunnel/session-model/session-system-prompt 67/67, model-config/native/user-questions-bridge/workspace-validation 30/30 (+1 environment skip), node-runtime and node-onboarding suites pass with the root-environment skips they always apply on this host.
+
 ## 0.9.2 — 2026-12-09
 
 Android (arm64) support for the WorkBuddy **node binding** ("安全节点") — the gap left open in 0.9.1. On a DSH mobile APK the full flow now completes: account login → provision → ONENAT tunnel online → one-time pairing → `bind`, and the node answers on its public origin.

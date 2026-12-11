@@ -4,12 +4,14 @@ This directory ships with the npm package. Runtime imports use only the installe
 
 Copied from the WorkBuddy working tree on 2026-11-16: scripts/security-node-service.mjs, scripts/security-node-fs.py and src/node-security.ts (preserved in source/node-security.ts).
 
+Refreshed 2026-12-05 (TASK-157): scripts/security-node-fs.py re-copied from the WorkBuddy tree — the broker loop now reports missing paths (ENOENT) and file-parented paths (ENOTDIR) as a dedicated `NOT_FOUND` error that the platform maps to 404, instead of the generic `FS_REJECTED` (which surfaced as 403 PERMISSION_DENIED to AI clients). Containment denials are unaffected: the strict path grammar raises `Denied` before existence is consulted.
+
 Unchanged source SHA-256:
 
-- security-node-fs.py: b5d76eb100f970efa6fa00681fbd80e67839e138e4fb08db5f19f5b51d332356 (original; Android delta below)
+- security-node-fs.py: e30bb62dd238ad0ee8451e4c60814015efcfa221f5e9a8c3674d8b43068a7d1c (2026-12-05 TASK-157 refresh; original: b5d76eb100f970efa6fa00681fbd80e67839e138e4fb08db5f19f5b51d332356)
 - source/node-security.ts: 14701ddd94415aab530131102f599d64b19a670014a901c1d3d128c485f14834
 
-Android (DSH mobile) delta on security-node-fs.py — current SHA-256 c3e35bb0ec63f6fe6a9a3befa0cabe19354a7924cceb642a10bfbdd1ccb04a22:
+Android (DSH mobile) delta on security-node-fs.py — current SHA-256 (base refresh + Android delta + broker NOT_FOUND reporting) 1c8eed658cd846114915fe3aeb2a4ba4a53bd84b5a9da83c404b31232ca1f007:
 
 - `--android-files=<sandbox>` mode: register_root opens the app-sandbox boundary directory directly and walks only app-owned components below it. The app domain may resolve through system paths but opening system directories (/data) as fds is SELinux-denied, so the desktop walk from `/` cannot run; above the boundary isolation is OS-enforced.
 - `--android-path-alias=<from>=<to>`: the registry may record the legacy app dir string form (/data/data/<pkg>) that aliases /data/user/0/<pkg>; the alias canonicalizes before the boundary check.

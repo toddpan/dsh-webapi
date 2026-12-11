@@ -392,6 +392,13 @@ def broker():
                 else:
                     raise Denied('UNKNOWN_OPERATION')
             print(json.dumps({'id': req['id'], 'ok': True, 'result': result}), flush=True)
+        except (FileNotFoundError, NotADirectoryError):
+            # Missing file/directory reads and writes (ENOENT) and paths whose parent
+            # exists but is a file (ENOTDIR) are normal caller outcomes, not node faults:
+            # report a dedicated code the platform maps to 404. Containment denials are
+            # raised as Denied by the path grammar/openat2 before existence is consulted,
+            # so this branch can never mask an escape attempt (TASK-157).
+            print(json.dumps({'id': req.get('id') if isinstance(req, dict) else None, 'ok': False, 'error': 'NOT_FOUND'}), flush=True)
         except Exception as exc:
             if isinstance(exc, Denied):
                 code = str(exc)
