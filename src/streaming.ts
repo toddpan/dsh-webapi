@@ -85,6 +85,26 @@ export function registerStreamingRoutes(ctx: Context, router: any): void {
       return t !== undefined && t !== ownTurn
     }
 
+    // [FIX] 0.2.2-rc.5 不再产生 assistant/chunk，token 级增量只在
+    // agent/assistant-stream 上广播（dsh-agent-loop 发射）。没有这条订阅时，
+    // 下面 assistant/message 的差量兜底会把整段回答当成一个 delta 一次性补发。
+    const unsubTokenStream = typeof ctx.on === 'function'
+      ? ctx.on('agent/assistant-stream', ({ agent, frame }: any) => {
+          try {
+            const sid = agent && agent.session ? agent.session.id : undefined
+            if (String(sid) !== sessionId) return
+            if (!frame || frame.type !== 'chunk') return
+            const c = frame.chunk
+            if (c && c.type === 'text-delta' && c.text) {
+              streamedText += c.text
+              resetStallTimer()
+              sse.send('delta', { delta: c.text })
+            }
+          } catch (e) { /* 增量订阅异常不得影响主流程 */ }
+        }, { global: true })
+      : undefined
+    ctx.effect(() => () => { if (unsubTokenStream) unsubTokenStream() })
+
     // 监听 session/event
     const unsubscribe = ctx.on('session/event', (session: any, event: any) => {
       if (String(session.id) !== sessionId) return

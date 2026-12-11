@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.4 — 2026-12-11
+
+Source-side landing of the token-level streaming fix (PR #2) plus its verification harness — the `agent/assistant-stream` subscription that 0.2.2-rc.5 hosts need is now part of `src/`, not just the committed `lib/` artifact.
+
+- `src/streaming.ts`: ported PR #2's fix into the TypeScript source. The PR had patched only the committed `lib/streaming.js` (the plugin manager installs the repo as-is, so the artifact is what ships), leaving the source without the subscription — any rebuild from source silently dropped the fix. Since 0.2.2-rc.5 no longer emits `assistant/chunk`, token-level deltas are only broadcast on `agent/assistant-stream` (emitted by dsh-agent-loop); without this subscription the `assistant/message` diff fallback re-sent an entire answer as a single delta. The ported block is semantically identical to the PR's hand-written lib code (whitespace-normalised comparison).
+- `scripts/verify-stream-fix.mjs`: the fake plugin context gained an `effect()` implementation (cordis semantics: run immediately, collect the dispose callback). The script had been hanging ever since PR #2 landed — the hand-patched lib calls `ctx.effect` while the fixture only provided `on`/`get` (HEAD reproduces the hang on a clean tree). It now exercises the subscription path end-to-end.
+
+Validation: `tsc` clean; `scripts/verify-stream-fix.mjs` 4/4 PASS (normal stream + heartbeat, stall watchdog, long-round completion past the old total-duration cutoff, OpenAI stream error visibility); rebuilt `lib/` byte-identical to the committed artifact except `lib/streaming.js` (+map), whose diff against the hand-written block is formatting only.
+
 ## 0.9.3 — 2026-12-11
 
 Machine-readable OpenAPI completeness for the remote file endpoints — external agents that read `openapi.json` no longer mis-detect `/fs/*` as missing and blind-probe the node.

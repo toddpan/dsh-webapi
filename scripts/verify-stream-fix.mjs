@@ -14,8 +14,11 @@ const log = (...a) => console.log('[verify]', ...a)
 
 // —— 最小伪服务环境 ——
 const listeners = []
+const disposals = []
 const fakeCtx = {
   on(type, fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1) } },
+  // cordis ctx.effect 语义：立即执行 fn，收集其返回的 dispose 回调（此处仅记录，测试内不销毁）
+  effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposals.push(dispose) },
   get(key) {
     if (key === 'sessionController') return { resolveAgent: async (id) => ({ agent: id === 's-nofollow' ? {} : { followup() {}, steer() {} } }) }
     return undefined
