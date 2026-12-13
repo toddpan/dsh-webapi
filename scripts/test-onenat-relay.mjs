@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import { ApiKeyStore } from '../lib/api-keys-store.js'
+import { generateApiKeysHtml } from '../lib/api-keys-page.js'
+import { HttpRouter } from '../lib/router.js'
+import { OnenatRelay, registerOnenatRelayRoutes } from '../lib/onenat-relay.js'
+import { OnenatTunnel } from '../lib/onenat-tunnel.js'
+
+function fakeSpawn() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    exitCode: null,
+    killed: false,
+    kill() {
+      this.killed = true
+      this.exitCode = 0
+      queueMicrotask(() => this.emit('exit', 0, null))
+      return true
+    },
+  })
+  return child
+}
+
+async function preinstallFakeClient(onenatDir) {
+  const { onenatReleaseAsset } = await import('../lib/onenat-tunnel.js')
+  const asset = onenatReleaseAsset()
+  const binary = path.join(onenatDir, asset)
+  const payload = Buffer.from('#!/bin/sh\nexit 0\n')
+  const sha = createHash('sha256').update(payload).digest('hex')
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(onenatDir, { recursive: true, mode: 0o700 })
+  await writeFile(binary, payload, { mode: 0o700 })
+  await writeFile(path.join(onenatDir, 'installed.json'), JSON.stringify({ asset, releaseTag: 'r2026.12.13', sha256: sha }))
+}
+
+test('OnenatRelay device flow -> bootstrap -> restore -> unbind lifecycle', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'dsh-onenat-relay-'))
+  try {
+    const keys = new ApiKeyStore('', home)
+    await keys.ensureReady()
+    const onenatDir = path.join(keys.dir, 'onenat-relay', 'onenat')
+    await preinstallFakeClient(onenatDir)
+
+    let tokenState = 'pending'
+    let revoked = false
+    let bootstrapCalls = []
+    let lastApiKey = ''
+    const deviceToken = 'ond-' + 'a'.repeat(64)
+
+    // Mock oneNat server
+    const mockOnenat = createServer(async (req, res) => {
+      const chunks = []
+      for await (const c of req) chunks.push(c)
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
+      const json = (code, data) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)) }
+      if (req.url === '/api/device/code' && req.method === 'POST') {
+        assert.equal(body.app_type, 'dsh-web-service')
+        return json(200, {
+          device_code: 'devcode-123',
+          user_code: 'K7MP-4N9X',
+          verification_uri: `http://127.0.0.1:${mockPort}/device`,
+          verification_uri_complete: `http://127.0.0.1:${mockPort}/device?code=K7MP-4N9X`,
+          expires_in: 600,
+          interval: 2,
+        })
+      }
+      if (req.url === '/api/device/token' && req.method === 'POST') {
+        assert.equal(body.device_code, 'devcode-123')
+        if (tokenState === 'pending') return json(200, { status: 'authorization_pending', interval: 2 })
+        return json(200, { status: 'approved', device_token: deviceToken, owner: 'alice', name: 'Alice Dev' })
+      }
+      if (req.url === '/api/client/bootstrap' && req.method === 'POST') {
+        if (revoked || req.headers.authorization !== 'Bearer ' + deviceToken) return json(401, { error: 'unauthorized' })
+        bootstrapCalls.push(body)
+        lastApiKey = body.api_key
+        return json(200, {
+          tunnel_id: 'tun-1',
+          mapping_id: 'map-1',
+          client_id: body.client_id,
+          name: body.name,
+          protocol: 'tcp',
+          remote_port: 31999,
+          local_port: body.local_port,
+          online: false,
+          config: 'server_addr: "127.0.0.1:4443"\ntrust_host_root_certs: true\nauth_token: "ngk-1234567890abcdef1234567890abcdef"\ngate: off\ninspect_addr: disabled\ntunnels: {}\n',
+        })
+      }
+      if (req.url?.startsWith('/api/client/status') && req.method === 'GET') {
+        if (revoked || req.headers.authorization !== 'Bearer ' + deviceToken) return json(401, { error: 'unauthorized' })
+        return json(200, { online: true, public_url: 'tcp://127.0.0.1:31999' })
+      }
+      if (req.url === '/api/client/revoke' && req.method === 'POST') {
+        revoked = true
+        return json(200, { ok: true })
+      }
+      json(404, { error: 'not found' })
+    })
+    await new Promise(resolve => mockOnenat.listen(0, '127.0.0.1', resolve))
+    const mockPort = mockOnenat.address().port
+
+    try {
+      let localPort = 31811
+      const tunnel = new OnenatTunnel({ dir: onenatDir, onLocalPort: () => localPort, spawnClient: fakeSpawn })
+      const relay = new OnenatRelay({}, keys, {
+        getLocalPort: () => localPort,
+        getMainPort: () => 0,
+        startService: async () => ({ ok: true, message: 'started' }),
+      }, { tunnel })
+
+      // 1. Start device auth
+      const pending = await relay.startDeviceAuth({ serverUrl: `http://127.0.0.1:${mockPort}`, name: 'My Mac' })
+      assert.equal(pending.userCode, 'K7MP-4N9X')
+      assert.ok(pending.verificationUriComplete.includes('/device?code=K7MP-4N9X'))
+
+      // 2. Approve on mock server and wait for poller to complete bootstrap & go online
+      tokenState = 'approved'
+      const deadline = Date.now() + 8000
+      let st = await relay.status()
+      while (Date.now() < deadline && (!st.bound || st.tunnel.phase !== 'online')) {
+        await new Promise(r => setTimeout(r, 150))
+        st = await relay.status()
+      }
+      assert.equal(st.bound, true)
+      assert.equal(st.owner, 'alice')
+      assert.equal(st.deviceName, 'Alice Dev')
+      assert.equal(st.tunnel.phase, 'online')
+      assert.equal(st.tunnel.publicUrl, 'tcp://127.0.0.1:31999')
+      assert.equal(bootstrapCalls.length, 1)
+      assert.equal(bootstrapCalls[0].app_type, 'dsh-web-service')
+      assert.equal(keys.getAuthEnabled(), true)
+      assert.equal(keys.verifyDataToken(lastApiKey).ok, true)
+
+      // Relay record must seal the device token (never plaintext when keyStore is ready)
+      const rawFile = await readFile(path.join(keys.dir, 'onenat-relay', 'relay.json'), 'utf8')
+      assert.equal(rawFile.includes(deviceToken), false, 'device token must be sealed on disk')
+
+      // 3. Stop & restore on fresh instance
+      await relay.close()
+      localPort = 31822
+      const tunnel2 = new OnenatTunnel({ dir: onenatDir, onLocalPort: () => localPort, spawnClient: fakeSpawn })
+      const relay2 = new OnenatRelay({}, keys, {
+        getLocalPort: () => localPort,
+        getMainPort: () => 0,
+        startService: async () => ({ ok: true, message: 'started' }),
+      }, { tunnel: tunnel2 })
+      await relay2.restore()
+      const st2 = await relay2.status()
+      assert.equal(st2.bound, true)
+      assert.equal(st2.tunnel.phase, 'online')
+      assert.equal(bootstrapCalls.length, 2)
+      assert.equal(bootstrapCalls[1].local_port, 31822)
+
+      // 4. Unbind revokes remote token, revokes managed DSH API key, and clears local record
+      const afterUnbind = await relay2.unbind()
+      assert.equal(revoked, true)
+      assert.equal(afterUnbind.bound, false)
+      assert.equal(afterUnbind.tunnel.running, false)
+      assert.equal(keys.verifyDataToken(lastApiKey).ok, false, 'managed DSH key must be revoked on unbind')
+      await relay2.close()
+    } finally {
+      mockOnenat.close()
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('Refactored settings UI separates Basic Service from oneNat Relay with zero WorkBuddy coupling', () => {
+  const html = generateApiKeysHtml({ prefix: '/api/v1' })
+  assert.ok(html.includes('id="mainTab-basic"'), 'must render Basic Service tab')
+  assert.ok(html.includes('id="mainTab-relay"'), 'must render oneNat Relay tab')
+  assert.ok(html.includes('id="relayBridge"'), 'Basic Service tab must introduce oneNat Relay')
+  assert.ok(html.includes('https://github.com/toddpan/onenat'), 'must guide users to the oneNat project')
+  assert.ok(html.includes('https://natpass.yikaihui.com'), 'must prefill default oneNat server URL')
+  assert.ok(html.includes('id="relayUserCode"'), 'must render device code UI')
+  assert.ok(html.includes('id="relayVerifyLink"'), 'must render oneNat verification link')
+  assert.equal(/workbuddy/i.test(html), false, 'settings UI must not reference WorkBuddy')
+})
+
+test('HTTP routes enforce admin/local-token auth for /onenat-relay/*', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'dsh-relay-http-'))
+  try {
+    const keys = new ApiKeyStore('', home)
+    await keys.ensureReady()
+    const router = new HttpRouter({ pathPrefix: '/api/v1' })
+    const relay = new OnenatRelay({}, keys, {
+      getLocalPort: () => 31800,
+      getMainPort: () => 0,
+      startService: async () => ({ ok: true, message: 'ok' }),
+    })
+    registerOnenatRelayRoutes(router, { pathPrefix: '/api/v1' }, keys, relay)
+    const server = createServer((req, res) => { void router.dispatch(req, res, '/api/v1') })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    try {
+      const unauth = await fetch(`http://127.0.0.1:${port}/api/v1/onenat-relay`)
+      assert.equal(unauth.status, 401)
+      const token = (await readFile(keys.adminTokenPath, 'utf8')).trim()
+      const ok = await fetch(`http://127.0.0.1:${port}/api/v1/onenat-relay`, {
+        headers: { authorization: 'Bearer ' + token },
+      })
+      assert.equal(ok.status, 200)
+      const data = await ok.json()
+      assert.equal(data.ok, true)
+      assert.equal(data.data.bound, false)
+      assert.equal(data.data.defaultServerUrl, 'https://natpass.yikaihui.com')
+    } finally {
+      server.close()
+      await relay.close()
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

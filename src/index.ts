@@ -28,7 +28,7 @@ import { registerCollaborationRoutes } from './collaboration.js'
 import { registerOpenApiRoutes } from './openapi.js'
 import { ApiKeyStore } from './api-keys-store.js'
 import { registerApiKeyRoutes } from './api-keys.js'
-import { NodeOnboarding, registerNodeOnboardingRoutes } from './node-onboarding.js'
+import { OnenatRelay, registerOnenatRelayRoutes } from './onenat-relay.js'
 import { ServiceSettingsStore } from './service-settings.js'
 import type { BindIp, ServiceSettingsPatch, ServiceState } from './service-settings.js'
 import {
@@ -62,8 +62,8 @@ export const Config: z<Config> = z.object({
   defaultCwd: z.string().default('').description('默认工作目录（留空则为 process.cwd()）'),
   maxUploadBytes: z.natural().default(2 * 1024 * 1024 * 1024).description('文件上传大小上限（字节，默认 2GB；大文件建议走 /files/resumable 分片接口）'),
   adminRemoteAccess: z.boolean().default(false).description('是否允许非回环地址访问 API Key 管理接口（默认 false，仅本机可管理密钥）'),
-  nodeAllowRoot: z.boolean().default(false)
-    .description('是否允许 WorkBuddy 节点安全节点在 root 下运行（默认 false）。仅适合 DSH 宿主本身以 root 运行的单用户机器；uid 隔离防线会失效，路径范围防线保留'),
+  defaultOnenatUrl: z.string().default('https://natpass.yikaihui.com')
+    .description('oneNat 公网中继默认服务地址（可在设置页「公网中继 · oneNat」中修改为自建地址）'),
   maxSystemPromptLength: z.natural().default(65536)
     .description('会话级 systemPrompt（appendSystemPrompt）单条长度上限（字符数，默认 65536）'),
 })
@@ -96,13 +96,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   /** 已关闭监听器的收尾队列（存量 keep-alive 连接结束才算真正释放） */
   let closing: Promise<void> = Promise.resolve()
 
-  const nodeOnboarding = new NodeOnboarding(ctx, config, keyStore, {
+  const onenatRelay = new OnenatRelay(config, keyStore, {
     getLocalPort: () => standaloneListeningPort,
     getMainPort: () => (ctx.get('webServer') as any)?.port || 0,
     startService: () => startService({}),
   })
-  registerNodeOnboardingRoutes(router, config, keyStore, nodeOnboarding)
-  ctx.effect(() => () => { void nodeOnboarding.close() }, 'dsh-web-service: node connection')
+  registerOnenatRelayRoutes(router, config, keyStore, onenatRelay)
+  ctx.effect(() => () => { void onenatRelay.close() }, 'dsh-web-service: onenat relay')
 
   // 1. 系统状态接口
   router.get('/system/status', async (_req: IncomingMessage, res: ServerResponse) => {
@@ -198,7 +198,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // 状态；首次安装自动分配一个空闲端口（从 31800 起），此后端口固定不变，用户可随时
   // 停止 / 启动。状态持久化在 service-settings.json，保存即时生效、无需重启 DSH。
   const standaloneHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (nodeOnboarding.handle(req, res)) return
     const handled = await router.dispatch(req, res, prefix)
     if (!handled && !res.headersSent) {
       sendJson(res, 404, {
@@ -467,7 +466,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }
   }
   ctx.effect(() => () => { void closeCurrentServer() }, 'dsh-web-service: standalone api server')
-  void nodeOnboarding.restore()
+  void onenatRelay.restore()
 
   // 4.1 API Key 管理页 + 管理端点（含「API 服务」启停管理）
   registerApiKeyRoutes(router, config, keyStore, {
