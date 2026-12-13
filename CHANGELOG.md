@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 — 2026-12-13
+
+Direct oneNat Device Authorization Flow & refactored two-tab settings UI — `dsh-web-service` is now fully decoupled from WorkBuddy and connects directly to oneNat using a GitHub `gh auth login`-style device code workflow.
+
+- **Direct oneNat Device Flow (`src/onenat-relay.ts`, `src/onenat-relay-page.ts`)**: generates a short-lived device code (`POST /api/device/code`), opens oneNat `/device?code=...` for browser login & one-click confirmation, polls `/api/device/token` to obtain a device-scoped long-lived token (`ond-...`), bootstraps the managed tunnel & HTTPS mapping with `app_type: "dsh-web-service"` and sealed managed DSH API key, and supports one-click unbind & token revocation (`POST /api/client/revoke`).
+- **Decoupled from WorkBuddy**: removed `src/workbuddy-account.ts`, `src/node-onboarding.ts`, and `src/node-connection-page.ts` along with their compiled `lib/` artifacts. Downstream consumers (such as `onenat-workbuddy-web`) now discover `dsh-web-service` nodes directly from oneNat via user API keys (`GET /api/v1/resources?app_type=dsh-web-service`).
+- **Refactored Settings UI (`src/api-keys-page.ts`)**: split into two focused tabs — **基础服务** (local/LAN fixed-port API service, auth toggle, API Key management, collapsible call examples, and a natural bridge banner introducing oneNat) and **公网中继 · oneNat** (oneNat project introduction & repository link, 3-step onboarding flow, device-code confirmation UI, live tunnel status, and collapsible client maintenance/logs).
+- **Tests**: added `scripts/test-onenat-relay.mjs` covering the device flow lifecycle, bootstrap, status monitoring, and revoke/unbind; verified end-to-end against real `oneNat` + `dsh-web-service` + `onenat-workbuddy-web`.
+
 ## 0.9.4 — 2026-12-11
 
 Source-side landing of the token-level streaming fix (PR #2) plus its verification harness — the `agent/assistant-stream` subscription that 0.2.2-rc.5 hosts need is now part of `src/`, not just the committed `lib/` artifact.
