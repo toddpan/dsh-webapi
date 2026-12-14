@@ -11,15 +11,32 @@ export function registerModelRoutes(ctx: Context, router: any): void {
   // 1. 获取所有可用模型列表
   router.get('/models', async (_req: IncomingMessage, res: ServerResponse) => {
     try {
-      const sessionController = ctx.get('sessionController') as any
       const defaultModelService = ctx.get('agentDefaultModel') as any
       const defaultSelection = defaultModelService?.currentSelection ? defaultModelService.currentSelection() : undefined
-
       const models: ModelItem[] = []
 
-      // 优先从 sessionController.modelCatalog 读取
-      if (sessionController && typeof sessionController.modelCatalog === 'function') {
-        const catalog = await sessionController.modelCatalog()
+      // 模型目录读取：按 DSH 版本探测可用入口，不引入硬依赖。
+      // - DSH 0.3.x：modelController.catalog()
+      // - 其他版本：sessionController.modelCatalog()
+      // - 兜底：llm.listProviders()（仅返回 provider 路由名）
+      const modelController = ctx.get('modelController') as any
+      let catalog: any
+      if (modelController && typeof modelController.catalog === 'function') {
+        try {
+          catalog = await modelController.catalog()
+        } catch {
+          catalog = undefined
+        }
+      }
+      const sessionController = ctx.get('sessionController') as any
+      if (!catalog && sessionController && typeof sessionController.modelCatalog === 'function') {
+        try {
+          catalog = await sessionController.modelCatalog()
+        } catch {
+          catalog = undefined
+        }
+      }
+      if (catalog) {
         if (catalog && Array.isArray(catalog.groups)) {
           for (const group of catalog.groups) {
             for (const m of group.models) {
