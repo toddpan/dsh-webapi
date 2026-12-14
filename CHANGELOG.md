@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.4 — 2026-12-15
+
+- **Fix: `/models` DSH `0.3.x` compatibility (`src/models.ts`, `lib/models.js`)**: when `sessionController.modelCatalog()` is unavailable on DSH 0.3.x, fall back to probing `modelController.catalog()` directly — this avoids returning provider routing names as if they were model IDs.
+
 ## 0.10.3 — 2026-12-14
 
 - **DSH `0.3.x` compatibility**: widened `peerDependencies` for `@deepseek-ai/dsh-host-webserver` and `@deepseek-ai/dsh-tools` to include `>=0.3.0-0 <0.4.0-0` (verified live on DSH Desktop `0.3.0-rc.1`).
