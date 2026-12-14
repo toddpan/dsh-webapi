@@ -67,7 +67,7 @@
 
 ## Install
 
-Requires DSH `0.1.0`–`0.2.x`.
+Requires DSH `0.1.0`–`0.3.x`.
 
 ### Option 1: Prebuilt release tarball (recommended — zero build step)
 

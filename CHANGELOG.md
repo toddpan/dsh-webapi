@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3 — 2026-12-14
+
+- **DSH `0.3.x` compatibility**: widened `peerDependencies` for `@deepseek-ai/dsh-host-webserver` and `@deepseek-ai/dsh-tools` to include `>=0.3.0-0 <0.4.0-0` (verified live on DSH Desktop `0.3.0-rc.1`).
+
 ## 0.10.2 — 2026-12-14
 
 Zero-friction local Settings UI, prominent Public Relay API URL display, and bilingual README rewrite:
