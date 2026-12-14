@@ -76,4 +76,5 @@ echo "=== Compiling src → lib ==="
 "$TSC" -p tsconfig.json
 echo "=== Copying browser half (client/client.js → lib/client.js) ==="
 cp client/client.js lib/client.js
+chmod +x lib/onenat-cli.js 2>/dev/null || true
 echo "=== Build complete ==="

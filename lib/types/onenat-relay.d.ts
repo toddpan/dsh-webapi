@@ -62,6 +62,7 @@ export declare class OnenatRelay {
     private lastError;
     private closed;
     constructor(config: WebServiceConfig, keys: ApiKeyStore, options: OnenatRelayOptions, dependencies?: OnenatRelayDependencies);
+    private adoptLegacyOnenatStateSync;
     private ensureLoaded;
     private saveRecord;
     private clearRecord;

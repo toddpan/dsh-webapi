@@ -5,7 +5,7 @@
  * from the Basic Service tab into oneNat Relay and a GitHub `gh`-style
  * device code authorization experience.
  */
-import { ONENAT_PROJECT_URL } from './onenat-relay.js'
+const ONENAT_PROJECT_URL = 'https://github.com/toddpan/onenat'
 
 export const ONENAT_RELAY_CSS = String.raw`
   /* 顶层双主导航：基础服务 | 公网中继 · oneNat */

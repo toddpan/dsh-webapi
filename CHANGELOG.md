@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.1 — 2026-12-14
+
+Headless Linux server authorization CLI (`dsh-onenat`) & zero-downtime legacy `clientId` migration:
+
+- **Headless CLI (`src/onenat-cli.ts`, bin `dsh-onenat`)**: brings a `gh auth login`-style terminal flow (`dsh-onenat login | status | logout | logs`) for servers without a desktop browser. Automatically uses live hot-bind against the running local DSH service (via `service-settings.json` + `admin-token`, no SSH port-forwarding or restart required), or falls back to offline pre-bind writing `onenat-relay/relay.json` when DSH is not yet running. Supports `--server`, `--name`, `--port`, `--dsh-home`, and `--json`.
+- **Seamless legacy migration (`src/onenat-relay.ts`)**: on first load, automatically inherits `clientId` and cached `onenat-client` binary from legacy `~/.dsh/dsh-web-service/node-connection/onenat/`, preserving the existing oneNat tunnel/mapping ID and public HTTPS domain across `0.9.x → 0.10.1` upgrades.
+- **Startup hint**: prints a single-line hint pointing headless operators to `dsh-onenat login` when oneNat relay is not yet bound.
+
 ## 0.10.0 — 2026-12-13
 
 Direct oneNat Device Authorization Flow & refactored two-tab settings UI — `dsh-web-service` is now fully decoupled from WorkBuddy and connects directly to oneNat using a GitHub `gh auth login`-style device code workflow.

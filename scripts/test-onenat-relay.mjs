@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,7 +11,7 @@ import { ApiKeyStore } from '../lib/api-keys-store.js'
 import { generateApiKeysHtml } from '../lib/api-keys-page.js'
 import { HttpRouter } from '../lib/router.js'
 import { OnenatRelay, registerOnenatRelayRoutes } from '../lib/onenat-relay.js'
-import { OnenatTunnel } from '../lib/onenat-tunnel.js'
+import { OnenatTunnel, onenatReleaseAsset } from '../lib/onenat-tunnel.js'
 
 function fakeSpawn() {
   const child = Object.assign(new EventEmitter(), {
@@ -216,6 +216,39 @@ test('HTTP routes enforce admin/local-token auth for /onenat-relay/*', async () 
       server.close()
       await relay.close()
     }
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('OnenatRelay adopts legacy node-connection clientId and cached binary on first load', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'dsh-onenat-adopt-'))
+  try {
+    const keys = new ApiKeyStore('', home)
+    await keys.ensureReady()
+    const legacyDir = path.join(keys.dir, 'node-connection', 'onenat')
+    await mkdir(legacyDir, { recursive: true })
+    const legacyClientId = '7538ca84e1ef9eee527a0fc18340b6e11947'
+    await writeFile(path.join(legacyDir, 'private.json'), JSON.stringify({ clientId: legacyClientId }), 'utf8')
+    const asset = onenatReleaseAsset()
+    const binData = Buffer.from('#!/bin/sh\nexit 0\n')
+    await writeFile(path.join(legacyDir, asset), binData, { mode: 0o700 })
+    await writeFile(path.join(legacyDir, 'installed.json'), JSON.stringify({
+      asset,
+      releaseTag: 'r2026.11.16',
+      sha256: createHash('sha256').update(binData).digest('hex'),
+    }), 'utf8')
+
+    const relay = new OnenatRelay({ dshHome: home, pathPrefix: '/api/v1' }, keys, {
+      getLocalPort: () => 31800,
+      getMainPort: () => 3080,
+      startService: async () => ({ ok: true, message: 'ok' }),
+    })
+    const st = await relay.status()
+    assert.equal(st.tunnel.clientId, legacyClientId)
+    assert.equal(st.tunnel.installed, true)
+    assert.equal(st.tunnel.releaseTag, 'r2026.11.16')
+    await relay.close()
   } finally {
     await rm(home, { recursive: true, force: true })
   }
