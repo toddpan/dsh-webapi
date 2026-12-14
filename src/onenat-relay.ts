@@ -263,6 +263,7 @@ export class OnenatRelay {
     const port = this.options.getMainPort()
     if (!port || req.socket.localPort !== port) return false
     if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) return false
+    if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.headers['forwarded']) return false
     try {
       const host = new URL('http://' + req.headers.host)
       if (!['127.0.0.1', 'localhost', '[::1]'].includes(host.hostname) || Number(host.port) !== port) return false

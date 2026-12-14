@@ -476,6 +476,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     startService,
     stopService,
     suggestPort,
+    isLocalGuiAuthorized: (req) => onenatRelay.localSetupAuthorized(req),
   })
 
   // 5. 注册模型 Tool，方便 LLM 获知 Web Service 的运行端点与说明

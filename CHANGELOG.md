@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.2 — 2026-12-14
+
+Zero-friction local Settings UI, prominent Public Relay API URL display, and bilingual README rewrite:
+
+- **Automatic local DSH GUI session (`src/api-keys.ts`, `src/onenat-relay.ts`, `src/index.ts`)**: `/api-keys*` now accepts the verified ephemeral local GUI session token (`X-Relay-Setup-Token`, strictly limited to direct loopback requests on DSH host `mainPort`, same-origin, rejecting any `X-Forwarded-For`/`X-Real-IP`/`Forwarded` proxy headers). Opening **API Service** in local DSH Desktop / Web no longer requires manually pasting `cat admin-token`, while standalone port, LAN, tunnel, and CLI administration remain protected by `admin-token`.
+- **Simplified Settings UI (`src/api-keys-page.ts`, `src/onenat-relay-page.ts`)**:
+  - When bound to oneNat Relay, displays the complete **Public API URL** (e.g. `https://<node>.natpass.yikaihui.com/api/v1`) directly inside **API Service & Access** with 1-click Copy and Relay shortcut.
+  - Updates the collapsible `curl` quick-start example to automatically use the Public API URL when online, removes the redundant Base URL card and legacy "清除本机管理令牌" button (fixing leftover `clearNodeTicket` / `loadNodeConnection` calls), and shows a subtle remote-session logout bar only when authenticated via manual `admin-token`.
+- **Documentation (`README.md`, `README.zh.md`)**: completely rewritten in English and Chinese with the 3-project ecosystem architecture (`oneNat` ↔ `dsh-web-service` ↔ `dsh-onenat`).
+
 ## 0.10.1 — 2026-12-14
 
 Headless Linux server authorization CLI (`dsh-onenat`) & zero-downtime legacy `clientId` migration:

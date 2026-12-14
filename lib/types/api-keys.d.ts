@@ -36,6 +36,8 @@ import type { WebServiceConfig } from './types.js';
 export interface AdminGuardOptions {
     /** 允许非回环地址访问管理接口（默认 false） */
     adminRemoteAccess?: boolean;
+    /** 本机 DSH GUI 主端口同源会话自动鉴权（跳过手动粘贴 admin-token） */
+    isLocalGuiAuthorized?: (req: IncomingMessage) => boolean;
 }
 /** 返回 true 表示请求已被本函数终结（未通过管理面鉴权） */
 export declare function rejectAdmin(req: IncomingMessage, res: ServerResponse, store: ApiKeyStore, opts: AdminGuardOptions): Promise<boolean>;
@@ -70,5 +72,7 @@ export interface ApiKeyRouteOptions {
     }>;
     /** 建议一个空闲端口（设置页「自动」按钮） */
     suggestPort?: (bindIp?: BindIp) => Promise<number>;
+    /** 本机 DSH GUI 主端口同源会话校验 */
+    isLocalGuiAuthorized?: (req: IncomingMessage) => boolean;
 }
 export declare function registerApiKeyRoutes(router: HttpRouter, config: WebServiceConfig, store: ApiKeyStore, options?: ApiKeyRouteOptions): void;

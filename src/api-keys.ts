@@ -43,6 +43,8 @@ const adminFailLimiter = new FailureRateLimiter(10, 60_000)
 export interface AdminGuardOptions {
   /** 允许非回环地址访问管理接口（默认 false） */
   adminRemoteAccess?: boolean
+  /** 本机 DSH GUI 主端口同源会话自动鉴权（跳过手动粘贴 admin-token） */
+  isLocalGuiAuthorized?: (req: IncomingMessage) => boolean
 }
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
@@ -146,6 +148,11 @@ export async function rejectAdmin(
     return true
   }
 
+  // 本机 DSH GUI 主端口同源会话（由进程内临时高熵 token 校验，非反代、非独立端口、非跨源）
+  if (opts.isLocalGuiAuthorized?.(req)) {
+    return false
+  }
+
   if (!opts.adminRemoteAccess && !isLoopback(req)) {
     sendJson(res, 403, {
       ok: false,
@@ -205,6 +212,8 @@ export interface ApiKeyRouteOptions {
   stopService?: () => Promise<{ ok: true; message: string }>
   /** 建议一个空闲端口（设置页「自动」按钮） */
   suggestPort?: (bindIp?: BindIp) => Promise<number>
+  /** 本机 DSH GUI 主端口同源会话校验 */
+  isLocalGuiAuthorized?: (req: IncomingMessage) => boolean
 }
 
 export function registerApiKeyRoutes(
@@ -216,6 +225,7 @@ export function registerApiKeyRoutes(
   const prefix = config.pathPrefix || '/api/v1'
   const guardOpts: AdminGuardOptions = {
     adminRemoteAccess: config.adminRemoteAccess === true,
+    isLocalGuiAuthorized: options.isLocalGuiAuthorized,
   }
 
   // ---------- 页面（公开，页面本身不含任何密钥） ----------

@@ -8,6 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { ApiKeyStore } from '../lib/api-keys-store.js'
+import { registerApiKeyRoutes } from '../lib/api-keys.js'
 import { generateApiKeysHtml } from '../lib/api-keys-page.js'
 import { HttpRouter } from '../lib/router.js'
 import { OnenatRelay, registerOnenatRelayRoutes } from '../lib/onenat-relay.js'
@@ -178,11 +179,78 @@ test('Refactored settings UI separates Basic Service from oneNat Relay with zero
   assert.ok(html.includes('id="mainTab-basic"'), 'must render Basic Service tab')
   assert.ok(html.includes('id="mainTab-relay"'), 'must render oneNat Relay tab')
   assert.ok(html.includes('id="relayBridge"'), 'Basic Service tab must introduce oneNat Relay')
+  assert.ok(html.includes('id="svcPublicRow"'), 'Basic Service tab must display public Relay API URL row')
+  assert.ok(html.includes('id="svcPublicUrl"'), 'Basic Service tab must display public Relay API URL value')
+  assert.ok(html.includes('formatRelayApiUrl'), 'must format public API URL with prefix')
   assert.ok(html.includes('https://github.com/toddpan/onenat'), 'must guide users to the oneNat project')
   assert.ok(html.includes('https://natpass.yikaihui.com'), 'must prefill default oneNat server URL')
   assert.ok(html.includes('id="relayUserCode"'), 'must render device code UI')
   assert.ok(html.includes('id="relayVerifyLink"'), 'must render oneNat verification link')
+  assert.equal(html.includes('清除本机管理令牌'), false, 'must remove legacy local admin token clear button')
+  assert.equal(html.includes('clearNodeTicket'), false, 'must not call removed clearNodeTicket')
+  assert.equal(html.includes('loadNodeConnection'), false, 'must not call removed loadNodeConnection')
   assert.equal(/workbuddy/i.test(html), false, 'settings UI must not reference WorkBuddy')
+  // Verify inline script parses cleanly with zero syntax errors
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1])
+  assert.ok(scripts.length >= 2, 'must contain inline scripts')
+  for (const code of scripts) {
+    new Function(code)
+  }
+})
+
+test('Local GUI session token auto-authorizes /api-keys on mainPort loopback and rejects proxied requests', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'dsh-local-gui-'))
+  try {
+    const keys = new ApiKeyStore('', home)
+    await keys.ensureReady()
+    const router = new HttpRouter({ pathPrefix: '/api/v1' })
+    let mainPort = 0
+    const relay = new OnenatRelay({}, keys, {
+      getLocalPort: () => 31800,
+      getMainPort: () => mainPort,
+      startService: async () => ({ ok: true, message: 'ok' }),
+    })
+    registerOnenatRelayRoutes(router, { pathPrefix: '/api/v1' }, keys, relay)
+    registerApiKeyRoutes(router, { pathPrefix: '/api/v1' }, keys, {
+      getMainPort: () => mainPort,
+      isLocalGuiAuthorized: (req) => relay.localSetupAuthorized(req),
+    })
+    const server = createServer((req, res) => { void router.dispatch(req, res, '/api/v1') })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    mainPort = server.address().port
+    try {
+      // 1. Proxied request cannot obtain local-token
+      const proxied = await fetch(`http://127.0.0.1:${mainPort}/api/v1/onenat-relay/local-token`, {
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+      })
+      assert.equal(proxied.status, 403)
+
+      // 2. Direct loopback mainPort obtains ephemeral local session token
+      const tokRes = await fetch(`http://127.0.0.1:${mainPort}/api/v1/onenat-relay/local-token`)
+      assert.equal(tokRes.status, 200)
+      const tokJson = await tokRes.json()
+      assert.ok(tokJson.ok && tokJson.data.token)
+
+      // 3. Ephemeral token authorizes /api-keys without manual admin-token
+      const listRes = await fetch(`http://127.0.0.1:${mainPort}/api/v1/api-keys`, {
+        headers: { 'x-relay-setup-token': tokJson.data.token },
+      })
+      assert.equal(listRes.status, 200)
+      const listJson = await listRes.json()
+      assert.equal(listJson.ok, true)
+
+      // 4. Proxied request with the same token is still rejected
+      const proxiedApi = await fetch(`http://127.0.0.1:${mainPort}/api/v1/api-keys`, {
+        headers: { 'x-relay-setup-token': tokJson.data.token, 'x-forwarded-for': '203.0.113.10' },
+      })
+      assert.equal(proxiedApi.status, 401)
+    } finally {
+      server.close()
+      await relay.close()
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 test('HTTP routes enforce admin/local-token auth for /onenat-relay/*', async () => {
