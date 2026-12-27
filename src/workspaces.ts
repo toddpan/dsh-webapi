@@ -8,6 +8,28 @@ import { sendJson } from './router.js'
 import { compareSessionsByActivityDesc } from './session-order.js'
 import type { WorkspaceCreateInput, WorkspaceItem, WorkspaceUpdateInput } from './types.js'
 
+/**
+ * Resolve the display path of a workspace across DSH versions.
+ *
+ * DSH >= 0.4.0 (v0.4.0-alpha.1 "workspace-environment"): `Workspace.path` was
+ * removed — a workspace owns a default environment whose first directory is its
+ * main directory, read via `registry.environments.mainDirectory(id)`.
+ * DSH <= 0.3.x: fall back to the legacy `ws.path` field.
+ */
+async function workspaceMainDirectory(ctx: Context, ws: any): Promise<string> {
+  try {
+    const registry = ctx.get('workspaceRegistry') as any
+    const envs = registry?.environments
+    if (envs && typeof envs.mainDirectory === 'function' && ws?.defaultEnvironmentId != null) {
+      const dir = await envs.mainDirectory(ws.defaultEnvironmentId)
+      if (dir != null) return String(dir)
+    }
+  } catch {
+    // fall through to the legacy field
+  }
+  return ws?.path ?? ''
+}
+
 export function registerWorkspaceRoutes(ctx: Context, router: any): void {
   // 1. 查询所有工作区
   router.get('/workspaces', async (_req: IncomingMessage, res: ServerResponse) => {
@@ -19,14 +41,14 @@ export function registerWorkspaceRoutes(ctx: Context, router: any): void {
       }
 
       const list = registry.list()
-      const items: WorkspaceItem[] = list.map((ws: any) => ({
+      const items: WorkspaceItem[] = await Promise.all(list.map(async (ws: any) => ({
         id: String(ws.id),
-        path: ws.path,
+        path: await workspaceMainDirectory(ctx, ws),
         title: ws.title,
         sessionIds: [...ws.sessionIds].map(String),
         createdAt: ws.createdAt,
         updatedAt: ws.updatedAt,
-      }))
+      })))
 
       sendJson(res, 200, { ok: true, data: items })
     } catch (err: any) {
@@ -51,7 +73,7 @@ export function registerWorkspaceRoutes(ctx: Context, router: any): void {
 
       const item: WorkspaceItem = {
         id: String(ws.id),
-        path: ws.path,
+        path: await workspaceMainDirectory(ctx, ws),
         title: ws.title,
         sessionIds: [...ws.sessionIds].map(String),
         createdAt: ws.createdAt,
@@ -92,7 +114,7 @@ export function registerWorkspaceRoutes(ctx: Context, router: any): void {
 
       const item: WorkspaceItem = {
         id: String(ws.id),
-        path: ws.path,
+        path: await workspaceMainDirectory(ctx, ws),
         title: ws.title,
         sessionIds: [...ws.sessionIds].map(String),
         createdAt: ws.createdAt,
@@ -130,7 +152,7 @@ export function registerWorkspaceRoutes(ctx: Context, router: any): void {
 
       const item: WorkspaceItem = {
         id: String(ws.id),
-        path: ws.path,
+        path: await workspaceMainDirectory(ctx, ws),
         title: ws.title,
         sessionIds: [...ws.sessionIds].map(String),
         createdAt: ws.createdAt,
