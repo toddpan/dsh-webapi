@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.5 — 2026-12-27
+
+- **DSH `0.4.0-rc.1` compatibility**: widened `peerDependencies` for `@deepseek-ai/dsh-host-webserver` and `@deepseek-ai/dsh-tools` to include `>=0.4.0-0 <0.5.0-0`, unblocking plugin load after the DSH upgrade.
+- **Workspace API migration (`src/workspaces.ts`)**: DSH `0.4.0` removed `Workspace.path` (v0.4.0-alpha.1 *workspace-environment*: a workspace now owns a default environment whose first directory is its main directory). `/workspaces*` endpoints resolve the path via `registry.environments.mainDirectory(ws.defaultEnvironmentId)` and fall back to the legacy `ws.path` on DSH `<= 0.3.x`.
+
 ## 0.10.4 — 2026-12-15
 
 - **Fix: `/models` DSH `0.3.x` compatibility (`src/models.ts`, `lib/models.js`)**: when `sessionController.modelCatalog()` is unavailable on DSH 0.3.x, fall back to probing `modelController.catalog()` directly — this avoids returning provider routing names as if they were model IDs.
