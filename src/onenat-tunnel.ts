@@ -55,7 +55,7 @@ export interface OnenatInstallProgress {
 export interface OnenatRemoteState { online?: boolean; public_url?: string; error?: string }
 export interface OnenatTunnelState {
   configured: boolean
-  /** true when the WorkBuddy account flow supplies a managed, credential-scoped tunnel. */
+  /** true when the platform account flow supplies a managed, credential-scoped tunnel. */
   managed: boolean
   installed: boolean
   running: boolean
@@ -437,7 +437,7 @@ export class OnenatTunnel {
       return this.view()
     })
   }
-  /** 手动下载/安装客户端：不依赖 WorkBuddy 受管配置（Windows 预装与排障用），仅下载校验、不启动进程。 */
+  /** 手动下载/安装客户端：不依赖平台受管配置（Windows 预装与排障用），仅下载校验、不启动进程。 */
   installClient(options: { force?: boolean } = {}): Promise<OnenatTunnelState & { noop?: boolean; message?: string }> {
     return this.enqueue(async () => {
       if (this.closed) throw new Error('ONENAT 管理器已关闭')
@@ -491,7 +491,7 @@ export class OnenatTunnel {
       this.restart.unref()
     })
   }
-  /** The normal WorkBuddy flow: its backend provisions ONENAT; no ONENAT login reaches this plugin. */
+  /** The normal managed flow: the platform backend provisions ONENAT; no ONENAT login reaches this plugin. */
   startManaged(input: OnenatManagedInput): Promise<OnenatTunnelState> {
     return this.enqueue(async () => {
       try {
@@ -508,7 +508,7 @@ export class OnenatTunnel {
       return this.view()
     })
   }
-  /** Update with authoritative WorkBuddy-proxied ONENAT runtime status. Never synthesize an online URL. */
+  /** Update with authoritative platform-proxied ONENAT runtime status. Never synthesize an online URL. */
   updateRemoteState(input: OnenatRemoteState): Promise<OnenatTunnelState> {
     return this.enqueue(async () => {
       if (this.stopped || !this.child) { this.publicUrl = undefined; this.origin = undefined; return this.view() }
@@ -529,7 +529,7 @@ export class OnenatTunnel {
       return this.view()
     })
   }
-  /** Advanced direct-ONENAT fallback, not needed by the WorkBuddy account flow. */
+  /** Advanced direct-ONENAT fallback, not needed by the managed account flow. */
   ensure(settings: OnenatTunnelSettings): Promise<OnenatTunnelState> {
     return this.enqueue(async () => {
       try {

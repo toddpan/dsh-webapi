@@ -6,7 +6,7 @@ whenToUse: 用户要求升级/更新 dsh-web-service 插件版本、把新版本
 
 # 更新 dsh-web-service 插件
 
-把新版本的 `dsh-web-service` 装到一台已在运行该插件的 DSH 上，并验证升级生效。节点注册（WorkBuddy 登录绑定）见用户级技能 `dsh-node-deploy`；本技能聚焦**更新**本身。
+把新版本的 `dsh-web-service` 装到一台已在运行该插件的 DSH 上，并验证升级生效。节点注册（平台登录绑定）见用户级技能 `dsh-node-deploy`；本技能聚焦**更新**本身。
 
 ## 1. 确定目标版本与发布物
 
@@ -86,7 +86,7 @@ curl -s http://127.0.0.1:<port>/api/v1/system/updates | python3 -m json.tool   #
   - 有节点绑定：`GET /api/v1/node-connection` 看新字段/行为（如 0.7.x 的 `workspace` 字段），phase 应自动回 online（同身份/子域名，无需重绑）；
   - 页面：`/settings/api-keys` HTML 里 grep 新版本特性标记；
   - 升级后首个数据面请求 401 属正常（fail-closed 初始化），管理面/页面请求会触发初始化。
-- 双端验证（节点已绑定时）：用 `~/.dsh/dsh-web-service/node-connection/workbuddy-account.json` 的 cookie 调 WorkBuddy `/api/me/nodes`，确认该节点 online 且 roots 一致。
+- 双端验证（节点已绑定时）：用 `~/.dsh/dsh-web-service/node-connection/workbuddy-account.json` 的 cookie 调平台 `/api/me/nodes`，确认该节点 online 且 roots 一致。
 
 ## 5. 回滚
 

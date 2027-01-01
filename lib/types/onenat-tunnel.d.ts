@@ -38,7 +38,7 @@ export interface OnenatRemoteState {
 }
 export interface OnenatTunnelState {
     configured: boolean;
-    /** true when the WorkBuddy account flow supplies a managed, credential-scoped tunnel. */
+    /** true when the platform account flow supplies a managed, credential-scoped tunnel. */
     managed: boolean;
     installed: boolean;
     running: boolean;
@@ -136,7 +136,7 @@ export declare class OnenatTunnel {
         noop?: boolean;
         message?: string;
     }>;
-    /** 手动下载/安装客户端：不依赖 WorkBuddy 受管配置（Windows 预装与排障用），仅下载校验、不启动进程。 */
+    /** 手动下载/安装客户端：不依赖平台受管配置（Windows 预装与排障用），仅下载校验、不启动进程。 */
     installClient(options?: {
         force?: boolean;
     }): Promise<OnenatTunnelState & {
@@ -144,11 +144,11 @@ export declare class OnenatTunnel {
         message?: string;
     }>;
     private launch;
-    /** The normal WorkBuddy flow: its backend provisions ONENAT; no ONENAT login reaches this plugin. */
+    /** The normal managed flow: the platform backend provisions ONENAT; no ONENAT login reaches this plugin. */
     startManaged(input: OnenatManagedInput): Promise<OnenatTunnelState>;
-    /** Update with authoritative WorkBuddy-proxied ONENAT runtime status. Never synthesize an online URL. */
+    /** Update with authoritative platform-proxied ONENAT runtime status. Never synthesize an online URL. */
     updateRemoteState(input: OnenatRemoteState): Promise<OnenatTunnelState>;
-    /** Advanced direct-ONENAT fallback, not needed by the WorkBuddy account flow. */
+    /** Advanced direct-ONENAT fallback, not needed by the managed account flow. */
     ensure(settings: OnenatTunnelSettings): Promise<OnenatTunnelState>;
     private login;
     private api;

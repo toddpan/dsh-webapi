@@ -1,9 +1,21 @@
 # Changelog
 
-## 0.10.5 — 2026-12-27
+## 0.11.2 — 2027-01-01
 
-- **DSH `0.4.0-rc.1` compatibility**: widened `peerDependencies` for `@deepseek-ai/dsh-host-webserver` and `@deepseek-ai/dsh-tools` to include `>=0.4.0-0 <0.5.0-0`, unblocking plugin load after the DSH upgrade.
-- **Workspace API migration (`src/workspaces.ts`)**: DSH `0.4.0` removed `Workspace.path` (v0.4.0-alpha.1 *workspace-environment*: a workspace now owns a default environment whose first directory is its main directory). `/workspaces*` endpoints resolve the path via `registry.environments.mainDirectory(ws.defaultEnvironmentId)` and fall back to the legacy `ws.path` on DSH `<= 0.3.x`.
+- **Plugin rename & neutral wording**: plugin display title is now "DSH Web Service & Relay Connection" (en + zh-CN); descriptions no longer reference the former host platform brand and instead describe the ONENAT relay tunnel and node pairing capabilities generically (remote orchestration platform / 控制面).
+- **Docs & comment cleanup**: removed user-facing platform-brand wording from `src/` code comments, the model-node bridge OpenAPI description (`src/openapi.ts`), `docs/node-onboarding.zh.md`, `docs/session-system-prompt.zh.md`, and `skills/dsh-web-service-update/SKILL.md`. No runtime protocol, environment variable, or on-disk filename changed.
+- **Backward compatibility kept**: `WORKBUDDY_MODEL_NODE_HOME`, `.workbuddy-model-node` home directory, `x-workbuddy-node-id` protocol header, and `node-connection/workbuddy-account.json` storage path remain unchanged so existing deployments keep working.
+
+## 0.11.1 — 2027-01-01
+
+- **Fix: DSH 升级不再被插件管理器拦截**：移除 `peerDependencies` 中的 `@deepseek-ai/dsh-host-webserver` 与 `@deepseek-ai/dsh-tools` 逐版本枚举区间（Cordis 运行时由 DSH 宿主提供，无需在插件侧声明 DSH 包对等版本）。DSH 插件管理器的兼容性检查（`app-boot/plugin-compatibility.ts`）仅校验 `engines.dsh`（无则逐个校验 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer，`semver.satisfies(runtime, range, { includePrerelease: true })`），其余 peer 一律跳过——移除后对任意 DSH 版本（0.3.5 / 0.4.0-rc.2 / 0.4.0 / 0.5.0-rc.1 / 1.0.0 实测矩阵全 PASS）永不再触发「新版本需要更新 DSH」。保留 `@deepseek-ai/cordis` / `@deepseek-ai/schemastery` peer（不参与该检查）。
+
+## 0.11.0 — 2026-12-16
+
+- **File operations v2 contract extension (`src/fs-ops.ts`, `src/openapi.ts`)**: 13 new AI-agent file endpoints under `/api/v1/fs/*` — move / copy / rename (atomic, final path returned), stat (size/mtime/ctime/symlink/sha256/ETag), tree (depth/glob/type/since filters + cursor paging), edit (search+replace, UTF-8 only), patch (unified diff with atomic context validation), append (log-style writes), write (If-Match ETag optimistic concurrency), batch (move/copy/delete with per-item structured results), archive (server-side zip / tar.gz), head/tail (binary-safe slice reads). All writes support `Idempotency-Key` retry and most support `dryRun` preview. `/fs/download` now supports `?offset=&length=` and `Range` header byte-range reads (206/416). Soft-delete (recycle bin) is documented as an optional future item.
+- **Tests (`scripts/test-fs-v2.mjs`, `scripts/test-openapi-fs.mjs`)**: new `npm run test:fs-v2` end-to-end suite on the real filesystem; `test:openapi-fs` extended to cover the new endpoint declarations and route/spec cross-checks.
+- **Contract**: `web-service-contract` gains `fs-v2` route class + `suites/fs-v2.check.mjs` capability-probe suite (siblings may adopt incrementally); `docs/INTERFACE-CONTRACT.md` §2 + §3.8 updated.
+
 
 ## 0.10.4 — 2026-12-15
 

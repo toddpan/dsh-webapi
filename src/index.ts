@@ -21,6 +21,7 @@ import { registerModelNodeBridgeRoutes } from './model-config-node.js'
 import { registerStreamingRoutes } from './streaming.js'
 import { registerFileRoutes } from './files.js'
 import { registerFsRoutes } from './fs.js'
+import { registerFsOpsRoutes } from './fs-ops.js'
 import { registerSkillRoutes } from './skills.js'
 import { registerPluginRoutes } from './plugins.js'
 import { registerUserQuestionBridge } from './user-questions.js'
@@ -162,11 +163,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   registerModelConfigRoutes(ctx, router, config, keyStore)
   // Native settings CAS: observed-namespace preview/apply/rollback; fails closed on older hosts.
   registerNativeModelConfigRoutes(ctx, router, config, keyStore)
-  // Fixed-allowlist bridge to the WorkBuddy model node sidecar; fails closed when absent.
+  // Fixed-allowlist bridge to the local model node sidecar; fails closed when absent.
   registerModelNodeBridgeRoutes(ctx, router, config, keyStore)
   registerStreamingRoutes(ctx, router)
   registerFileRoutes(ctx, router, config)
   registerFsRoutes(router, config)
+  registerFsOpsRoutes(router, config)
   registerSkillRoutes(ctx, router, config)
   registerPluginRoutes(router)
   registerUserQuestionBridge(ctx, router)

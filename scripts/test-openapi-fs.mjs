@@ -14,6 +14,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { HttpRouter } from '../lib/router.js'
 import { registerFsRoutes } from '../lib/fs.js'
+import { registerFsOpsRoutes } from '../lib/fs-ops.js'
 import { generateOpenApiSpec, registerOpenApiRoutes } from '../lib/openapi.js'
 
 const PREFIX = '/api/v1'
@@ -86,12 +87,24 @@ test('openapi spec declares all five /fs/* endpoints with exact methods', () => 
   // 不允许声明里混入未实现的方法（例如 /fs/list 误标 POST）
   for (const [p, ops] of Object.entries(paths)) {
     if (!p.startsWith('/fs/')) continue
-    const allowed = { '/fs/list': ['get'], '/fs/download': ['get'], '/fs/upload': ['post'], '/fs/mkdir': ['post'], '/fs/remove': ['delete'] }
+    const allowed = {
+      '/fs/list': ['get'], '/fs/download': ['get'], '/fs/upload': ['post'], '/fs/mkdir': ['post'], '/fs/remove': ['delete'],
+      // 文件操作 v2（fs-ops 0.11.0 契约扩展）
+      '/fs/move': ['post'], '/fs/copy': ['post'], '/fs/rename': ['post'], '/fs/stat': ['get'], '/fs/tree': ['get'],
+      '/fs/edit': ['post'], '/fs/patch': ['post'], '/fs/append': ['post'], '/fs/write': ['post'], '/fs/batch': ['post'],
+      '/fs/archive': ['post'], '/fs/head': ['get'], '/fs/tail': ['get'],
+    }
+    assert.ok(allowed[p], `unexpected fs endpoint declared: ${p}`)
     for (const op of Object.keys(ops)) {
       assert.ok(['get', 'post', 'put', 'patch', 'delete'].includes(op), `${p} has unknown op ${op}`)
       assert.ok(allowed[p].includes(op), `${p} must not declare ${op}`)
     }
   }
+  // /fs/batch 声明 upload 操作（task-12）
+  const batchItems = spec.paths['/fs/batch'].post.requestBody.content['application/json'].schema.properties.operations.items
+  assert.equal(batchItems.properties.op.enum.includes('upload'), true, '/fs/batch op enum 应包含 upload')
+  assert.ok(batchItems.properties.content && batchItems.properties.contentBase64, 'upload 应声明 content/contentBase64')
+  assert.match(String(batchItems.description || ''), /upload/, 'operations items description 应说明 upload')
 })
 
 test('fs endpoint parameters match the real handlers (list/download/mkdir/remove)', () => {
@@ -103,8 +116,8 @@ test('fs endpoint parameters match the real handlers (list/download/mkdir/remove
   assert.deepEqual(paramsOf('/fs/list', 'get').sort(), ['query:all', 'query:files', 'query:path'].sort())
   assert.ok(!paramsOf('/fs/list', 'get').includes('query:path!'), 'list path must be optional (defaults to home)')
 
-  // /fs/download：path 必填 + inline 可选（inline 预览参数）
-  assert.deepEqual(paramsOf('/fs/download', 'get').sort(), ['query:inline', 'query:path!'].sort())
+  // /fs/download：path 必填 + inline 可选 + offset/length 区间读可选（0.11.0 契约扩展）
+  assert.deepEqual(paramsOf('/fs/download', 'get').sort(), ['query:inline', 'query:length', 'query:offset', 'query:path!'].sort())
 
   // /fs/mkdir：JSON body { path, name } 均必填
   const mkdirBody = reqOf('/fs/mkdir', 'post')['application/json']
@@ -130,6 +143,7 @@ test('fs/upload declares multipart + raw-stream bodies and its query params', ()
 test('every declared /fs/* operation resolves to a registered route and vice versa', () => {
   const router = new HttpRouter(config)
   registerFsRoutes(router, config)
+  registerFsOpsRoutes(router, config)
   const routes = router.routes
   const spec = generateOpenApiSpec(PREFIX)
   const fsSpecOps = []
@@ -140,7 +154,8 @@ test('every declared /fs/* operation resolves to a registered route and vice ver
   assert.ok(fsSpecOps.length >= 5, 'spec should declare at least the five fs endpoints')
 
   // 规范 → 路由：每条声明都能在真实路由表里按方法+精确路径匹配
-  const fsRoutes = routes.filter((r) => !r.paramNames.length && ['/fs/list', '/fs/download', '/fs/upload', '/fs/mkdir', '/fs/remove'].some((p) => r.pattern.test(p)))
+  const fsPaths = Object.keys(spec.paths).filter((p) => p.startsWith('/fs/'))
+  const fsRoutes = routes.filter((r) => !r.paramNames.length && fsPaths.some((p) => r.pattern.test(p)))
   assert.ok(fsRoutes.length >= 5, `router should register the five fs routes, got ${fsRoutes.length}`)
   for (const op of fsSpecOps) {
     const hit = fsRoutes.find((r) => r.method === op.method && r.pattern.test(op.path))

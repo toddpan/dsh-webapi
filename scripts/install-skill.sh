@@ -52,7 +52,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "未知参数: $1（用 --help 查看用法）" >&2
+      echo "未知参数: ${1}（用 --help 查看用法）" >&2
       exit 1
       ;;
   esac
